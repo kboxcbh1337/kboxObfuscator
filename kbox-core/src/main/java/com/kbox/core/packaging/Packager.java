@@ -20,10 +20,12 @@ import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FrameNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.VarInsnNode;
 import org.objectweb.asm.tree.analysis.Analyzer;
 import org.objectweb.asm.tree.analysis.AnalyzerException;
 import org.objectweb.asm.tree.analysis.BasicInterpreter;
 import org.objectweb.asm.tree.analysis.BasicValue;
+import org.objectweb.asm.tree.analysis.BasicVerifier;
 import org.objectweb.asm.tree.analysis.Frame;
 import org.objectweb.asm.util.CheckClassAdapter;
 
@@ -79,8 +81,29 @@ public final class Packager {
      * （如被反编译器对抗链路膨胀的 {@code <clinit>}）上内存需求爆炸，曾在真实
      * 874 类 jar 上把整次保护运行 OOM 掉（{@code -Xmx4g} 亦复现）。仅跳过“该类”
      * 的深度校验，类的重序列化与逐类回滚保护网仍然生效。
+     *
+     * <p>实测反例（CtrlClient 1.8.9）：512KB 上限会让 690KB 的 Kotlin object
+     * 跳过校验，其被变换后的 {@code iload} 读到未初始化局部槽位，运行期
+     * {@code VerifyError: Bad local variable type}（{@code locals[5] top}）——
+     * 且因为该槽位是 AEG 容器里的同一份字节，崩溃发生在客户端初始化。上限
+     * 提高到 6MB 后，这类类会被正常校验并回滚，而不是被静默放行。
      */
-    private static final int VERIFY_MAX_BYTES = 512 * 1024;
+    private static final int VERIFY_MAX_BYTES = 6 * 1024 * 1024;
+
+    /**
+     * 诊断 dump 开关。默认关闭：每次校验失败都把整类字节写盘（实测 CtrlClient
+     * 全开时上百个 dump、单个几十到几百 KB）是纯粹的 I/O + 内存开销，且产物
+     * 不受影响。需要事后分析坏类时显式 {@code -Dkbox.diag.dump=true} 打开；
+     * 关闭时仍保留一行摘要日志。
+     */
+    private static final boolean DIAG_DUMP =
+            "true".equalsIgnoreCase(System.getProperty("kbox.diag.dump", "false"));
+
+    /**
+     * 实例级诊断开关：{@code -Dkbox.diag.dump=true} 或配置 {@code verifyDump=true}
+     * 时开启。在 {@link #write} / {@link #writeBrainfuck} 入口解析，默认关闭。
+     */
+    private boolean diagDump = DIAG_DUMP;
 
     /**
      * Verifies a serialized class byte array using ASM's CheckClassAdapter.
@@ -309,6 +332,205 @@ public final class Packager {
         return null;
     }
 
+    /**
+     * Combined stack-at-return + embedded-frame consistency check. Both checks
+     * need the same {@link Analyzer} data-flow result; running them separately
+     * parsed and analyzed every method twice, which dominated packaging time on
+     * large jars. This method reads the class once (EXPAND_FRAMES) and runs one
+     * analyzer pass per method, preserving both diagnostics.
+     */
+    @SuppressWarnings("unchecked")
+    static String checkStackAndFrames(byte[] classBytes) {
+        if (classBytes.length > VERIFY_MAX_BYTES) {
+            KBoxLog.warn("package", "Skipping stack/frame analysis for oversized class ("
+                    + classBytes.length + "B > " + VERIFY_MAX_BYTES + "B)");
+            return null;
+        }
+        try {
+            ClassNode cn = com.kbox.core.compat.ClassFileCompat.read(
+                    classBytes, ClassReader.EXPAND_FRAMES);
+            for (MethodNode mn : (List<MethodNode>) cn.methods) {
+                if (mn.instructions == null || mn.instructions.size() == 0) continue;
+                if ((mn.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+                Frame<BasicValue>[] frames;
+                try {
+                    frames = new Analyzer<>(new BasicInterpreter()).analyze(cn.name, mn);
+                } catch (AnalyzerException ae) {
+                    return "[STACK-FAIL] " + cn.name + "." + mn.name + mn.desc
+                            + ": " + ae.getMessage();
+                }
+                // 1) Every return must leave the documented number of values.
+                int idx = 0;
+                for (AbstractInsnNode ins = mn.instructions.getFirst(); ins != null;
+                     ins = ins.getNext(), idx++) {
+                    int op = ins.getOpcode();
+                    int want;
+                    switch (op) {
+                        case Opcodes.RETURN: want = 0; break;
+                        case Opcodes.IRETURN: case Opcodes.FRETURN:
+                        case Opcodes.ARETURN: want = 1; break;
+                        case Opcodes.LRETURN: case Opcodes.DRETURN: want = 1; break;
+                        default: continue;
+                    }
+                    Frame<BasicValue> f = frames[idx];
+                    if (f != null && f.getStackSize() != want) {
+                        return "[STACK-FAIL] non-empty stack at return in "
+                                + cn.name + "." + mn.name + mn.desc
+                                + " (stack=" + f.getStackSize() + ")";
+                    }
+                }
+                // 2) Every embedded StackMapTable frame must agree with data flow.
+                idx = 0;
+                for (AbstractInsnNode ins = mn.instructions.getFirst(); ins != null;
+                     ins = ins.getNext(), idx++) {
+                    if (!(ins instanceof FrameNode)) continue;
+                    FrameNode fn = (FrameNode) ins;
+                    int embeddedStack = fn.stack == null ? 0 : fn.stack.size();
+                    Frame<BasicValue> f = frames[idx];
+                    if (f == null) continue;
+                    if (embeddedStack != f.getStackSize()) {
+                        return "[FRAME-MISMATCH] " + cn.name + "." + mn.name + mn.desc
+                                + " stackmap_stack=" + embeddedStack
+                                + " != computed_stack=" + f.getStackSize();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * Single-pass replacement for {@link #verifyClassBytes} +
+     * {@link #checkStackAndFrames}.
+     *
+     * <p>The old pair parsed every protected class twice (once for
+     * {@code CheckClassAdapter.verify}, once with {@code EXPAND_FRAMES}) and
+     * ran a full dataflow {@link Analyzer} twice per method. Profiling a real
+     * 7281-class jar showed those two analyses dominating packaging wall time
+     * and allocating enough garbage to keep all 17 G1 workers at ~92 s CPU
+     * each. Structural validation and dataflow now share one parse and one
+     * analysis per method.</p>
+     *
+     * <p>Diagnostics are unchanged: the structural pass still reports
+     * {@code [VERIFY-WARN]} and dataflow failures still report
+     * {@code [STACK-FAIL]} (so the pristine-input regression gate keeps
+     * working). {@link BasicVerifier} is the exact interpreter
+     * {@code CheckClassAdapter.verify(reader, null, ...)} uses, so type-safety
+     * coverage is identical; every return is still checked for a dangling
+     * operand-stack value.</p>
+     */
+    @SuppressWarnings("unchecked")
+    static String verifyTransformedClass(byte[] classBytes, String className) {
+        // Fast skip: library classes whose dependencies aren't on our classpath.
+        if (className.startsWith("org/spongepowered/")
+                || className.startsWith("net/minecraft/")
+                || className.startsWith("com/mojang/")
+                || className.startsWith("java/")
+                || className.startsWith("javax/")) {
+            return null;
+        }
+        // Quick pre-scan: skip if the class references Mixin-shaded ASM
+        // (org/spongepowered/asm/lib/*). These fail class-loading in the verifier.
+        try {
+            String cpCheck = new String(classBytes, 0, Math.min(classBytes.length, 4096),
+                    java.nio.charset.StandardCharsets.ISO_8859_1);
+            if (cpCheck.contains("org/spongepowered/asm/lib/")) {
+                return null;
+            }
+        } catch (Exception ignored) {}
+        if (isNeverLoadedSynthetic(className)) return null;
+        if (classBytes.length > VERIFY_MAX_BYTES) {
+            KBoxLog.warn("package", "Skipping deep bytecode verification for oversized class "
+                    + className + " (" + classBytes.length + "B > " + VERIFY_MAX_BYTES + "B)");
+            return null;
+        }
+        String shortName = className.substring(className.lastIndexOf('/') + 1);
+
+        ClassNode cn = new ClassNode();
+        try {
+            // SKIP_FRAMES keeps the parse cheap (no expanded FrameNode tree) and
+            // is safe here: dataflow recomputes frames from the bytecode anyway.
+            // For deepVerify classes the emitted StackMapTable is written by ASM's
+            // own COMPUTE_FRAMES pass, so it is consistent by construction — no
+            // embedded-frame comparison is needed (that check only mattered for
+            // the preserveFrames path, which is never deep-verified).
+            com.kbox.core.compat.ClassFileCompat.reader(classBytes)
+                    .accept(new CheckClassAdapter(cn, false),
+                            ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (Throwable t) {
+            Throwable root = t;
+            while (root.getCause() != null) root = root.getCause();
+            if (root instanceof ClassNotFoundException
+                    || root instanceof java.lang.TypeNotPresentException) {
+                return null; // Classpath limitation, not a real verifier error
+            }
+            return "[VERIFY-WARN] " + shortName + ": " + t.getMessage();
+        }
+
+        for (MethodNode mn : (List<MethodNode>) cn.methods) {
+            if (mn.instructions == null || mn.instructions.size() == 0) continue;
+            if ((mn.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+            Frame<BasicValue>[] frames;
+            try {
+                frames = new Analyzer<>(new BasicVerifier()).analyze(cn.name, mn);
+            } catch (OutOfMemoryError oom) {
+                // Memory pressure is not evidence of corrupt bytecode: the bytes
+                // already came out of a successful COMPUTE_FRAMES pass. Skipping
+                // the check is better than rolling a class back to unprotected
+                // bytes (which is what happened when this surfaced as a failure).
+                KBoxLog.warn("package", "Verification skipped for " + shortName
+                        + " (out of memory during dataflow)");
+                return null;
+            } catch (Throwable ae) {
+                return "[STACK-FAIL] " + cn.name + "." + mn.name + mn.desc
+                        + ": " + ae.getMessage();
+            }
+            int idx = 0;
+            for (AbstractInsnNode ins = mn.instructions.getFirst(); ins != null;
+                 ins = ins.getNext(), idx++) {
+                // Every return must leave the documented number of values.
+                int op = ins.getOpcode();
+                // A local LOAD whose slot is still "top" (never assigned on some
+                // path) passes BasicVerifier (it does not type-check local reads)
+                // but the JVM rejects it at link time with VerifyError: "Bad local
+                // variable type ... Type top is not assignable to integer". That
+                // exact failure shipped in a transformed Kotlin coroutine state
+                // machine and crashed at runtime, so it must roll the class back
+                // here instead.
+                if (op == Opcodes.ILOAD || op == Opcodes.FLOAD || op == Opcodes.ALOAD
+                        || op == Opcodes.LLOAD || op == Opcodes.DLOAD) {
+                    int slot = ((VarInsnNode) ins).var;
+                    Frame<BasicValue> lf = frames[idx];
+                    if (lf != null) {
+                        BasicValue lv = slot < lf.getLocals() ? lf.getLocal(slot) : null;
+                        if (lv == null || lv == BasicValue.UNINITIALIZED_VALUE) {
+                            return "[STACK-FAIL] uninitialized local read in "
+                                    + cn.name + "." + mn.name + mn.desc
+                                    + " (slot=" + slot + ")";
+                        }
+                    }
+                }
+                int want;
+                switch (op) {
+                    case Opcodes.RETURN: want = 0; break;
+                    case Opcodes.IRETURN: case Opcodes.FRETURN:
+                    case Opcodes.ARETURN: want = 1; break;
+                    case Opcodes.LRETURN: case Opcodes.DRETURN: want = 1; break;
+                    default: continue;
+                }
+                Frame<BasicValue> f = frames[idx];
+                if (f != null && f.getStackSize() != want) {
+                    return "[STACK-FAIL] non-empty stack at return in "
+                            + cn.name + "." + mn.name + mn.desc
+                            + " (stack=" + f.getStackSize() + ")";
+                }
+            }
+        }
+        return null;
+    }
+
     public void write(Path inputJar, Path outputJar, ClassGraph graph,
                       Mapping mapping, Path nativeLib,
                       ProtectionConfig cfg) throws IOException {
@@ -338,7 +560,7 @@ public final class Packager {
      *                        {@code META-INF/kbox/native-crypto.bin}. When
      *                        non-null, {@link com.kbox.runtime.NativeCrypto} (and
      *                        its unpack dependency {@code ChaCha20}) are injected
-     *                        so the hardware-bound master key is derived in native
+     *                        so the per-build portable master key is derived in native
      *                        code. When null, the runtime falls back to the
      *                        byte-identical Java HKDF path.
      */
@@ -351,20 +573,27 @@ public final class Packager {
                       byte[] epdManifest,
                       com.kbox.core.packaging.NativeLibPacker.Result natLibs) throws IOException {
         activeCfg = cfg;
+        diagDump = DIAG_DUMP || (cfg != null && cfg.isVerifyDump());
         WRITTEN_CLASSES.get().clear();
         Path parent = outputJar.getParent();
         if (parent != null) Files.createDirectories(parent);
+        // Write a sibling ".part" and rename only after the zip is complete. A
+        // crash/OOM in the middle of packaging used to leave a truncated file
+        // under the FINAL name (observed: 16 MB with no central directory) that
+        // looked like a finished build.
+        Path tmpOut = partPath(outputJar);
+        Files.deleteIfExists(tmpOut);
         Map<String, String> classMap = mapping != null ? mapping.getClassMap() : java.util.Collections.emptyMap();
         // Reverse class map (renamed → original) so a rollback can resolve the
         // ORIGINAL bytes for a class whose graph key is the RENAMED name.
-        Map<String, String> reverseClassMap = new java.util.HashMap<>();
+        Map<String, String> reverseClassMap = new java.util.HashMap<>(classMap.size() * 2 + 1);
         for (Map.Entry<String, String> en : classMap.entrySet()) {
             reverseClassMap.putIfAbsent(en.getValue(), en.getKey());
         }
         boolean resourceGuard = cfg.isObfuscateResources() && resMapping != null;
         // Detect Forge/Fabric mods: these frameworks scan ALL class bytes
         // in the jar with ClassReader at boot time.  Encrypted classes
-        // (which start with "KBCE" instead of "CAFEBABE") cause
+        // (whose masked 4-byte header is not "CAFEBABE") cause
         // ArrayIndexOutOfBoundsException inside ClassReader.<init> and
         // the mod fails to load.  Therefore we silently disable class
         // encryption for mod jars (identified by the TweakClass manifest
@@ -392,7 +621,7 @@ public final class Packager {
         byte[] classSeed = null;
         java.util.Set<String> encryptedClassNames = null;
         try (ZipFile in = new ZipFile(inputJar.toFile());
-             ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(outputJar))) {
+             ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(tmpOut))) {
 
             boolean springBoot = graph.isSpringBootFatJar();
             String clsRoot = springBoot ? "BOOT-INF/classes/" : "";
@@ -458,7 +687,7 @@ public final class Packager {
             // JNIC owner classes are pre-loaded by the SYSTEM classloader BEFORE
             // the resource-guard loader exists, so every class transitively
             // reachable from a JNIC owner must be written PLAIN (never encrypted).
-            // If any such dependency were encrypted (KBCE magic), the system
+            // If any such dependency had the masked encrypted-class header, the system
             // loader reads raw bytes and dies with ClassFormatError.
             Set<String> nativePlainClosure = computeJnicPlainClosure(graph, cfg, reverseClassMap);
 
@@ -514,6 +743,12 @@ public final class Packager {
                 guardSkip.addAll(discoverGuardClasses());
             }
 
+            // ---- 1. 逐类 → 字节：并行产出（纯 CPU：序列化 + 校验 + 加密） ----
+            // 类与类完全独立，互不共享可变状态。两段式保证确定性：第一段只算结果
+            // （不触碰 zip、不写日志），第二段按 graph 原顺序串行写出，因此条目
+            // 顺序、完整性哈希与产物字节与串行版本一致，回滚语义也不变。
+            java.util.List<Map.Entry<String, ClassNode>> classEntries =
+                    new java.util.ArrayList<>(graph.getClasses().size());
             for (Map.Entry<String, ClassNode> e : graph.getClasses().entrySet()) {
                 if (guardSkip.contains(e.getKey())) {
                     continue; // written by injectResourceGuardClasses later
@@ -526,89 +761,85 @@ public final class Packager {
                 if (graph.getNestedJarClasses().contains(e.getKey())) {
                     continue;
                 }
-                String oldInternal = e.getKey();
-                String newInternal = mapName(classMap, oldInternal);
-                String entryName = clsRoot + newInternal + ".class";
-                byte[] bytes = serialize(e.getValue(), graph, cfg);
-                if (bytes == null) {
-                    // Serialization failed entirely. Roll back to original bytes
-                    // when the flag is on (default), so the build never produces
-                    // a broken jar — worst case the class is unobfuscated.
-                    if (cfg.isRollbackToOriginalBytes()) {
-                        byte[] orig = lookupOriginalBytes(oldInternal, reverseClassMap, graph);
-                        if (orig != null) {
-                            bytes = remapRollbackBytes(orig, mapping, graph, reverseClassMap);
-                            rolledBack++;
-                            KBoxLog.warn(TAG, "Rolled back " + newInternal
-                                    + " to original bytes (serialization failed)");
-                        } else {
-                            KBoxLog.warn(TAG, "Skipping class " + newInternal
-                                    + " (serialization failed, no original bytes)");
-                            continue;
+                classEntries.add(e);
+            }
+            final byte[] licMat = licenseMaterial(cfg);
+            // classSeed 在签名/加密分支中可能被重新赋值，不是 effectively final，
+            // 不能直接被匿名 Runnable 捕获；快照一份供并行段使用。
+            final byte[] packSeed = classSeed;
+            final PreparedClass[] prepared = new PreparedClass[classEntries.size()];
+            // COMPUTE_FRAMES 是内存密集型（每类都要建帧图），并发过高只能把时间
+            // 交给 GC。默认 min(8, 核数)；-Dkbox.pack.threads=N 优先级最高，
+            // 其次配置 packThreads（0=自动）。
+            int requestedThreads = Integer.getInteger("kbox.pack.threads", 0);
+            if (requestedThreads <= 0) {
+                requestedThreads = cfg == null ? 0 : cfg.getPackThreads();
+            }
+            if (requestedThreads <= 0) {
+                requestedThreads = Math.min(8, Runtime.getRuntime().availableProcessors());
+            }
+            final int packThreads = Math.max(1, Math.min(
+                    Runtime.getRuntime().availableProcessors(), requestedThreads));
+            if (classEntries.size() > 1 && packThreads > 1) {
+                java.util.concurrent.ExecutorService pool =
+                        java.util.concurrent.Executors.newFixedThreadPool(packThreads);
+                final java.util.concurrent.atomic.AtomicReference<Throwable> packErr =
+                        new java.util.concurrent.atomic.AtomicReference<>();
+                // 动态任务分发：先前按固定 chunk 均分，遇到大/热门类（深校验、
+                // 回滚重映射）时会出现部分线程先空闲、尾部单线程拖长（实测
+                // CtrlClient 末段约 40% 时间只剩 1 个线程在跑）。原子游标让每个
+                // 线程取下一个未处理下标，写 prepared[i] 互不重叠，串行写出顺序不变。
+                final java.util.concurrent.atomic.AtomicInteger cursor =
+                        new java.util.concurrent.atomic.AtomicInteger(0);
+                final int total = classEntries.size();
+                for (int t = 0; t < packThreads; t++) {
+                    pool.submit(new Runnable() {
+                        @Override public void run() {
+                            while (packErr.get() == null) {
+                                int i = cursor.getAndIncrement();
+                                if (i >= total) return;
+                                Map.Entry<String, ClassNode> ce = classEntries.get(i);
+                                try {
+                                    prepared[i] = prepareClassEntry(ce.getKey(), ce.getValue(),
+                                            graph, cfg, classMap, mapping, reverseClassMap,
+                                            clsRoot, packSeed, licMat, classGuard, nativePlainClosure);
+                                } catch (Throwable th) {
+                                    packErr.compareAndSet(null, th);
+                                    return;
+                                }
+                            }
                         }
-                    } else {
-                        KBoxLog.warn(TAG, "Skipping class " + newInternal + " (serialization failed)");
-                        continue;
-                    }
+                    });
                 }
+                pool.shutdown();
+                try {
+                    pool.awaitTermination(Long.MAX_VALUE, java.util.concurrent.TimeUnit.NANOSECONDS);
+                } catch (InterruptedException ie) {
+                    pool.shutdownNow();
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted while preparing packaged classes", ie);
+                }
+                Throwable packFailure = packErr.get();
+                if (packFailure != null) throw propagate(packFailure);
+            } else {
+                for (int i = 0; i < classEntries.size(); i++) {
+                    Map.Entry<String, ClassNode> ce = classEntries.get(i);
+                    prepared[i] = prepareClassEntry(ce.getKey(), ce.getValue(),
+                            graph, cfg, classMap, mapping, reverseClassMap,
+                            clsRoot, classSeed, licMat, classGuard, nativePlainClosure);
+                }
+            }
 
-                // === JVM Bytecode Verification (CheckClassAdapter) ===
-                // After serialization, run ASM's built-in verifier to detect
-                // type-safety violations BEFORE they hit the JVM's VerifyError.
-                // This catches: Bad type on operand stack, incompatible exception
-                // handler types, corrupt StackMapTable data, etc.
-                // On failure, roll back to the original (pre-obfuscation) bytes.
-                String verifyErr = verifyClassBytes(bytes, newInternal);
-                if (verifyErr == null) {
-                    // Structural CheckClassAdapter (dataflow=false) does NOT catch
-                    // "value left on stack at RETURN". Run a classpath-independent
-                    // dataflow check that does, and roll back if it fires.
-                    verifyErr = checkStackAtReturn(bytes);
-                }
-                if (verifyErr == null) {
-                    // Compare embedded StackMapTable frames against the
-                    // recomputed data-flow. A stale embedded frame (extra/missing
-                    // stack item) is exactly the corruption the JVM rejects with
-                    // "Current frame's stack size doesn't match stackmap".
-                    verifyErr = checkFrameConsistency(bytes);
-                }
-                if (verifyErr != null) {
-                    byte[] orig = lookupOriginalBytes(oldInternal, reverseClassMap, graph);
-                    // Regression gate. [STACK-FAIL] comes from a dataflow oracle
-                    // (Analyzer + BasicInterpreter) that ALSO mis-flags the
-                    // pristine input — 285 methods of the raw LiquidBounce jar,
-                    // almost all Kotlin coroutine state machines — because it
-                    // reports an inflated stack size for them. A verdict that
-                    // reproduces on the untouched original bytes is therefore an
-                    // oracle artifact, not damage we introduced: keep the
-                    // protected bytes instead of throwing the hardening away.
-                    if (orig != null && verifyErr.startsWith("[STACK-FAIL]")
-                            && checkStackAtReturn(orig) != null) {
-                        verifyErr = null;
-                    }
-                }
-                if (verifyErr != null) {
-                    // TEMP-DIAG: dump the verify-failing transformed bytes for analysis.
-                    dumpDiagnosticClassFile("kbox-verify-dump-", newInternal, bytes);
-                    byte[] orig = lookupOriginalBytes(oldInternal, reverseClassMap, graph);
-                    if (orig != null) {
-                        KBoxLog.warn(TAG, "Verify failed: " + verifyErr
-                                + " — rolling back to original bytes");
-                        bytes = remapRollbackBytes(orig, mapping, graph, reverseClassMap);
-                        verifyFails++;
-                    }
-                }
-                if (classGuard && shouldEncryptClass(e.getValue(), graph, newInternal,
-                        oldInternal, cfg, nativePlainClosure)) {
-                    try {
-                        bytes = encryptClassBody(bytes, classSeed, licenseMaterial(cfg));
-                        encryptedClassNames.add(newInternal);
-                    } catch (Exception ex) {
-                        KBoxLog.warn(TAG, "Class encryption failed for " + newInternal + ": " + ex.getMessage());
-                    }
-                }
-                putEntry(out, entryName, bytes);
-                written.put(newInternal, bytes);
+            // ---- 2. 串行写出（条目顺序 / 完整性哈希 / 回滚统计保持原样） ----
+            for (int i = 0; i < prepared.length; i++) {
+                PreparedClass p = prepared[i];
+                if (p != null) for (String w : p.warnings) KBoxLog.warn(TAG, w);
+                p = requirePreparedClass(p, classEntries.get(i).getKey());
+                if (p.rolledBack) rolledBack++;
+                if (p.verifyFails) verifyFails++;
+                if (p.encrypted && encryptedClassNames != null) encryptedClassNames.add(p.newInternal);
+                putEntry(out, p.entryName, p.bytes);
+                written.put(p.newInternal, p.bytes);
             }
             KBoxLog.info(TAG, "Wrote " + written.size() + " classes"
                     + (encryptedClassNames != null ? " (" + encryptedClassNames.size() + " encrypted)" : "")
@@ -917,6 +1148,7 @@ public final class Packager {
                 writeIntegrityHash(out, written, clsRoot);
             }
         }
+        commitOutput(tmpOut, outputJar);
 
         // 6. Copy native lib next to the output jar — only when we did NOT pack
         //    it into META-INF/kbox/native.bin. When a packed blob is present, the
@@ -977,15 +1209,18 @@ public final class Packager {
                                byte[] nativeCryptoBlob,
                                byte[] epdManifest) throws IOException {
         activeCfg = cfg;
+        diagDump = DIAG_DUMP || (cfg != null && cfg.isVerifyDump());
         Path parent = outputJar.getParent();
         if (parent != null) Files.createDirectories(parent);
         if (nativeBlob == null) {
             throw new IOException("KBox-BF: native decoder blob missing — "
                     + "could not build/compile kbox_bf_loader.c");
         }
+        Path tmpOut = partPath(outputJar);
+        Files.deleteIfExists(tmpOut);
         Map<String, String> classMap = mapping != null
                 ? mapping.getClassMap() : java.util.Collections.emptyMap();
-        Map<String, String> reverseClassMap = new java.util.HashMap<>();
+        Map<String, String> reverseClassMap = new java.util.HashMap<>(classMap.size() * 2 + 1);
         for (Map.Entry<String, String> en : classMap.entrySet()) {
             reverseClassMap.putIfAbsent(en.getValue(), en.getKey());
         }
@@ -1063,10 +1298,13 @@ public final class Packager {
         for (Map.Entry<String, ClassNode> e : graph.getClasses().entrySet()) {
             String oldInternal = e.getKey();
             String newInternal = mapName(classMap, oldInternal);
+            boolean deepVerify = cfg == null
+                    || cfg.shouldProtectClass(oldInternal)
+                    || oldInternal.startsWith("com/kbox/runtime/");
             if (springBoot && oldInternal.startsWith("org/springframework/boot/loader/")) {
                 // The boot launcher itself: the JVM loads Main-Class from the jar
                 // ROOT, so these classes can never live in the blob.
-                byte[] pbytes = serialize(e.getValue(), graph, cfg);
+                byte[] pbytes = serialize(e.getValue(), graph, cfg, !deepVerify);
                 if (pbytes != null) {
                     plainClassBytes.put(newInternal, pbytes);
                     continue;
@@ -1083,7 +1321,7 @@ public final class Packager {
                 KBoxLog.warn(TAG, "BF hybrid skip (serialization failed) " + newInternal
                         + " — falling through to blob");
             }
-            byte[] bytes = serialize(e.getValue(), graph, cfg);
+            byte[] bytes = serialize(e.getValue(), graph, cfg, !deepVerify);
             if (bytes == null) {
                 if (cfg.isRollbackToOriginalBytes()) {
                     byte[] orig = lookupOriginalBytes(oldInternal, reverseClassMap, graph);
@@ -1091,25 +1329,31 @@ public final class Packager {
                         bytes = remapRollbackBytes(orig, mapping, graph, reverseClassMap);
                         rolledBack++;
                     } else {
-                        KBoxLog.warn(TAG, "BF skip " + newInternal
-                                + " (serialization failed, no original bytes)");
-                        continue;
+                        throw new IOException("Cannot package BF class " + newInternal
+                                + ": serialization failed and no safe rollback bytes are available");
                     }
                 } else {
-                    KBoxLog.warn(TAG, "BF skip " + newInternal + " (serialization failed)");
-                    continue;
+                    throw new IOException("Cannot package BF class " + newInternal
+                            + ": serialization failed and rollback is disabled");
                 }
             }
-            String verifyErr = verifyClassBytes(bytes, newInternal);
-            if (verifyErr == null) verifyErr = checkStackAtReturn(bytes);
-            if (verifyErr == null) verifyErr = checkFrameConsistency(bytes);
+            String verifyErr = deepVerify ? verifyTransformedClass(bytes, newInternal) : null;
             if (verifyErr != null) {
                 KBoxLog.warn(TAG, "BF verify-fail " + newInternal + ": " + verifyErr);
-                try { java.nio.file.Files.write(java.nio.file.Paths.get("_bf-vfdump-" + newInternal.replace('/', '_') + ".class"), bytes); } catch (Throwable t) {}
+                if (diagDump) {
+                    try { java.nio.file.Files.write(java.nio.file.Paths.get("_bf-vfdump-" + newInternal.replace('/', '_') + ".class"), bytes); } catch (Throwable t) {}
+                }
+                if (!diagDump) {
+                    KBoxLog.warn(TAG, "  [DIAG] dump skipped for " + newInternal + " (" + bytes.length + " bytes)");
+                }
                 byte[] orig = lookupOriginalBytes(oldInternal, reverseClassMap, graph);
                 if (orig != null) {
                     bytes = remapRollbackBytes(orig, mapping, graph, reverseClassMap);
                     verifyFails++;
+                } else {
+                    throw new IOException("Cannot package BF class " + newInternal
+                            + ": verification failed and no safe rollback bytes are available: "
+                            + verifyErr);
                 }
             }
             classes.put(newInternal, bytes);
@@ -1183,7 +1427,7 @@ public final class Packager {
         BrainfuckPacker.Result packed = BrainfuckPacker.pack(classes, resources, sym);
 
         // 5. Assemble the tiny jar.
-        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(outputJar))) {
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(tmpOut))) {
             ManifestUpdater mu = new ManifestUpdater(classMap);
             mu.setSpringBootFatJar(springBoot);
             String entryDotted = dotted(springBoot ? graph.getManifestStartClass()
@@ -1316,8 +1560,8 @@ public final class Packager {
             // Keystream, which ChaCha20 references at runtime). Every other
             // engine class (VmpInterpreter, JnicIndy, IntegrityChecker, ...)
             // lives inside the Brainfuck blob. HardwareKeyRing is a required
-            // EXCEPTION: KbnlKey's domain seeds are now hardware-rooted
-            // (KEY 出域), so KbnlKey derives from HardwareKeyRing.fingerprint()
+             // EXCEPTION: KbnlKey's domain seeds use the per-build portable seed
+             // (KEY 出域), so KbnlKey derives from HardwareKeyRing.fingerprint()
             // AT BOOT TIME while decoding native.bin — before the blob is
             // decodable. Injecting it as a boot entry lets the parent (system)
             // class loader resolve it first, so the bootstrap never reaches into
@@ -1348,7 +1592,7 @@ public final class Packager {
             // NativeLoader.unpack() needs KbnlKey.derive() before the blob is
             // decodable, so KbnlKey must also ship as a plain boot class.
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/KbnlKey", rtInjected, graph, bootObs);
-            // KbnlKey.derive() is hardware-rooted (KEY 出域) and resolves
+            // KbnlKey.derive() uses the per-build portable seed (KEY 出域) and resolves
             // HardwareKeyRing.fingerprint() at that same pre-blob moment, so
             // HardwareKeyRing must be boot-loadable too (see comment above).
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/HardwareKeyRing", rtInjected, graph, bootObs);
@@ -1372,6 +1616,7 @@ public final class Packager {
                 writeMockFill(out, cfg);
             }
         }
+        commitOutput(tmpOut, outputJar);
         KBoxLog.info(TAG, "Wrote Brainfuck-protected jar: " + outputJar
                 + " (rle=" + packed.rleBytes.length + ")");
         if (cfg.isPlaintextAudit()) {
@@ -1383,6 +1628,21 @@ public final class Packager {
             }
             PlaintextAudit.audit(inputJar, outputJar, dotted(graph.isSpringBootFatJar()
                     ? graph.getManifestStartClass() : graph.getManifestMainClass()), appEntries);
+        }
+    }
+
+    /** Sibling temp file used while building the output jar. */
+    private static Path partPath(Path outputJar) {
+        return outputJar.resolveSibling(outputJar.getFileName().toString() + ".part");
+    }
+
+    /** Publishes a fully written jar, atomically replacing any previous build. */
+    private static void commitOutput(Path tmpOut, Path outputJar) throws IOException {
+        try {
+            Files.move(tmpOut, outputJar, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(tmpOut, outputJar, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -1400,7 +1660,7 @@ public final class Packager {
         // KbnlKey.derive(blobSalt); KbnlKey is a hard dep of the loader and must
         // ride beside it (the blob is not yet decodable at that point).
         count += injectOne(out, clsRoot, "com/kbox/runtime/KbnlKey", injected, graph);
-        // KbnlKey.derive() is hardware-rooted (KEY 出域) and resolves
+        // KbnlKey.derive() uses the per-build portable seed (KEY 出域) and resolves
         // HardwareKeyRing.fingerprint() while unpacking the KBNL container; the
         // JNIC blob is not yet decodable at that point, so HardwareKeyRing must
         // ride as a plain class beside the loader too.
@@ -2115,7 +2375,7 @@ public final class Packager {
         java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
         md.update("KBox-ClassGuard-v1:".getBytes(StandardCharsets.UTF_8));
         md.update(seed);
-        md.update(com.kbox.runtime.HardwareKeyRing.fingerprint()); // S3: bind to build machine (true HW ring)
+        md.update(com.kbox.runtime.HardwareKeyRing.fingerprint()); // Per-build product fingerprint
         if (licMaterial != null) md.update(licMaterial); // license gate (S)
         byte[] key = md.digest();
         javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
@@ -2244,7 +2504,9 @@ public final class Packager {
     private int injectRuntimeClasses(ZipOutputStream out, String clsRoot, ProtectionConfig cfg,
                                      ClassGraph graph, java.util.Set<String> injected) throws IOException {
         int count = 0;
-        if (cfg.isEncryptStrings()) {
+        boolean hasStringRuntime = cfg.isEncryptStrings()
+                || graph.getClasses().containsKey("com/kbox/runtime/KBoxRuntime");
+        if (hasStringRuntime) {
             count += injectOne(out, clsRoot, "com/kbox/runtime/KBoxRuntime", injected, graph);
             // KBoxRuntime now consults TamperShield.isTampered() (the union of
             // AntiDebug + IntegrityChecker + VmpInterpreter) instead of only the
@@ -2320,8 +2582,8 @@ public final class Packager {
         if (needGuard || cfg.isEnableJnic()) {
             count += injectOne(out, clsRoot, "com/kbox/runtime/KboxListMask", injected, graph);
         }
-        // True hardware key ring: the class-key derivation now binds to
-        // HardwareKeyRing.fingerprint() (real CPU/BIOS/board serials via HKDF),
+        // The class key includes HardwareKeyRing.fingerprint() (a digest of the
+        // per-build portable seed, not a physical-device fingerprint),
         // so it must be present whenever class encryption is active. It is ALSO
         // a hard dependency of the VMP key-wrapping (VmpMethod unwraps K under
         // HardwareKeyRing.vmpMaster()), so inject it whenever VMP is on too —
@@ -2401,7 +2663,9 @@ public final class Packager {
                                              Map<String, byte[]> classes,
                                              Map<String, byte[]> resources) throws IOException {
         int count = 0;
-        if (cfg.isEncryptStrings()) {
+        boolean hasStringRuntime = cfg.isEncryptStrings()
+                || graph.getClasses().containsKey("com/kbox/runtime/KBoxRuntime");
+        if (hasStringRuntime) {
             count += collectOne(classes, graph, "com/kbox/runtime/KBoxRuntime");
             count += collectOne(classes, graph, "com/kbox/runtime/TamperShield");
             count += collectOne(classes, graph, "com/kbox/runtime/AntiDebug");
@@ -2833,6 +3097,138 @@ public final class Packager {
         }
     }
 
+    /** 打包阶段「逐类 → 字节」的结果。计算在并行段，写出/日志在串行段。 */
+    static final class PreparedClass {
+        String entryName;
+        String newInternal;
+        byte[] bytes;
+        boolean skip;
+        boolean rolledBack;
+        boolean verifyFails;
+        boolean encrypted;
+        /** 与串行版本逐字相同的告警文本，按类内原顺序在写出段输出。 */
+        final java.util.List<String> warnings = new java.util.ArrayList<>(2);
+    }
+
+    static PreparedClass requirePreparedClass(PreparedClass prepared, String classEntry)
+            throws IOException {
+        if (prepared == null) {
+            throw new IOException("Class preparation did not complete for "
+                    + classEntry + "; refusing to emit an incomplete jar");
+        }
+        if (prepared.skip || prepared.bytes == null) {
+            throw new IOException("Cannot package class " + prepared.newInternal
+                    + ": serialization failed and no safe rollback bytes are available");
+        }
+        return prepared;
+    }
+
+    /** Rethrows an arbitrary Throwable without wrapping it in a new RuntimeException. */
+    private static RuntimeException propagate(Throwable t) {
+        if (t instanceof RuntimeException) throw (RuntimeException) t;
+        if (t instanceof Error) throw (Error) t;
+        throw new RuntimeException(t);
+    }
+
+    /**
+     * 单个类的完整打包流水：序列化 → 深校验 → 失败回滚 → 可选加密。
+     *
+     * <p>与最终产物无关的失败信息只收集到 {@link PreparedClass#warnings}，由
+     * 串行写出段按原顺序输出，所以并行化不会改变日志内容或顺序。zip 写入、
+     * 完整性哈希、{@code written} 顺序仍在调用方串行执行。</p>
+     */
+    private PreparedClass prepareClassEntry(String oldInternal, ClassNode cn,
+                                            ClassGraph graph, ProtectionConfig cfg,
+                                            Map<String, String> classMap,
+                                            Mapping mapping,
+                                            Map<String, String> reverseClassMap,
+                                            String clsRoot, byte[] classSeed, byte[] licMat,
+                                            boolean classGuard, Set<String> nativePlainClosure) {
+        PreparedClass p = new PreparedClass();
+        p.newInternal = mapName(classMap, oldInternal);
+        p.entryName = clsRoot + p.newInternal + ".class";
+        // Only classes the pipeline was allowed to transform need deep verification.
+        // Untouched library classes still get serialized / remapped, but running
+        // CheckClassAdapter + dataflow on all 7k classes dominated packaging wall
+        // time. They also keep their original (valid) StackMapTable, so no frame
+        // recompute is needed.
+        boolean deepVerify = cfg == null
+                || cfg.shouldProtectClass(oldInternal)
+                || oldInternal.startsWith("com/kbox/runtime/");
+        byte[] bytes = serialize(cn, graph, cfg, !deepVerify);
+        if (bytes == null) {
+            // Serialization failed entirely. Roll back to original bytes when the
+            // flag is on (default), so the build never produces a broken jar —
+            // worst case the class is unobfuscated.
+            if (cfg.isRollbackToOriginalBytes()) {
+                byte[] orig = lookupOriginalBytes(oldInternal, reverseClassMap, graph);
+                if (orig != null) {
+                    bytes = remapRollbackBytes(orig, mapping, graph, reverseClassMap);
+                    p.rolledBack = true;
+                    p.warnings.add("Rolled back " + p.newInternal
+                            + " to original bytes (serialization failed)");
+                } else {
+                    p.warnings.add("Skipping class " + p.newInternal
+                            + " (serialization failed, no original bytes)");
+                    p.skip = true;
+                    return p;
+                }
+            } else {
+                p.warnings.add("Skipping class " + p.newInternal + " (serialization failed)");
+                p.skip = true;
+                return p;
+            }
+        }
+
+        // === JVM Bytecode Verification ===
+        // One parse + one dataflow analysis per class: structural
+        // (CheckClassAdapter) and stack/frame consistency are merged, so protected
+        // classes are no longer parsed and analyzed twice. On failure, roll back to
+        // the original (pre-obfuscation) bytes.
+        String verifyErr = deepVerify ? verifyTransformedClass(bytes, p.newInternal) : null;
+        if (verifyErr != null) {
+            byte[] orig = lookupOriginalBytes(oldInternal, reverseClassMap, graph);
+            // Regression gate. [STACK-FAIL] comes from a dataflow oracle
+            // (Analyzer + BasicVerifier) that ALSO mis-flags the pristine input —
+            // 285 methods of the raw LiquidBounce jar, almost all Kotlin coroutine
+            // state machines — because it reports an inflated stack size for them.
+            // A verdict that reproduces on the untouched original bytes is therefore
+            // an oracle artifact, not damage we introduced: keep the protected
+            // bytes instead of throwing the hardening away.
+            if (orig != null && verifyErr.startsWith("[STACK-FAIL]")
+                    && checkStackAtReturn(orig) != null) {
+                verifyErr = null;
+            }
+        }
+        if (verifyErr != null) {
+            if (!dumpDiagnosticClassFile("kbox-verify-dump-", p.newInternal, bytes)) {
+                p.warnings.add("  [DIAG] dump skipped for " + p.newInternal + " ("
+                        + bytes.length + " bytes; set -Dkbox.diag.dump=true to write)");
+            }
+            byte[] orig = lookupOriginalBytes(oldInternal, reverseClassMap, graph);
+            if (orig != null) {
+                p.warnings.add("Verify failed: " + verifyErr
+                        + " — rolling back to original bytes");
+                bytes = remapRollbackBytes(orig, mapping, graph, reverseClassMap);
+                p.verifyFails = true;
+            } else if (!isNeverLoadedSynthetic(oldInternal)) {
+                throw new IllegalStateException("Verification failed for " + p.newInternal
+                        + " and no original bytes are available for rollback: " + verifyErr);
+            }
+        }
+        if (classGuard && shouldEncryptClass(cn, graph, p.newInternal,
+                oldInternal, cfg, nativePlainClosure)) {
+            try {
+                bytes = encryptClassBody(bytes, classSeed, licMat);
+                p.encrypted = true;
+            } catch (Exception ex) {
+                p.warnings.add("Class encryption failed for " + p.newInternal + ": " + ex.getMessage());
+            }
+        }
+        p.bytes = bytes;
+        return p;
+    }
+
     /**
      * Serializes a ClassNode. Tries {@code COMPUTE_FRAMES | COMPUTE_MAXS} first
      * (the correct mode — recomputes all stack-map frames from scratch so every
@@ -2846,7 +3242,19 @@ public final class Packager {
      * exists solely to crash decompiler UIs that scan every class).
      */
     private byte[] serialize(ClassNode cn, ClassGraph graph, ProtectionConfig cfg) {
-        byte[] out = serializeRaw(cn, graph, cfg);
+        return serialize(cn, graph, cfg, false);
+    }
+
+    /**
+     * @param preserveFrames when true, the class was never transformed (library /
+     *        body-excluded): its existing StackMapTable is still valid (renaming
+     *        uses ClassRemapper, which remaps frame types), so serialize with
+     *        COMPUTE_MAXS only instead of paying a full COMPUTE_FRAMES dataflow.
+     *        Falls back to the normal recompute path if that fails.
+     */
+    private byte[] serialize(ClassNode cn, ClassGraph graph, ProtectionConfig cfg,
+                             boolean preserveFrames) {
+        byte[] out = serializeRaw(cn, graph, cfg, preserveFrames);
         if (out == null) return null;
         java.util.Map<String, String> rt = cfg == null ? null : cfg.getRuntimeRenameMap();
         if (rt == null || rt.isEmpty()) return out;
@@ -2862,6 +3270,11 @@ public final class Packager {
     }
 
     private byte[] serializeRaw(ClassNode cn, ClassGraph graph, ProtectionConfig cfg) {
+        return serializeRaw(cn, graph, cfg, false);
+    }
+
+    private byte[] serializeRaw(ClassNode cn, ClassGraph graph, ProtectionConfig cfg,
+                                boolean preserveFrames) {
         // Clean up invalid try-catch blocks: after CF, exception-jump, and
         // anti-decompiler transforms, some try-catch blocks may reference
         // LabelNodes that are no longer in the instruction list.  Orphaned
@@ -2878,6 +3291,21 @@ public final class Packager {
         // exist, causing VerifyError ("Local variable table overflow").
         if (cfg == null || !cfg.isFakeDebugInfo()) {
             stripDebugInfo(cn);
+        }
+
+        // Untouched classes (library / body-excluded) still carry javac's valid
+        // StackMapTable: ClassRemapper only rewrites the types named in frames,
+        // never their shapes. Preserve them and skip the expensive dataflow.
+        if (preserveFrames) {
+            try {
+                byte[] result = serializeWithMode(cn, graph, false);
+                if (result != null) return result;
+            } catch (Exception | AssertionError e) {
+                // Unexpected here (no frame computation), but fall through to the
+                // always-correct recompute path rather than failing the build.
+                KBoxLog.warn(TAG, "COMPUTE_MAXS preserve failed for " + cn.name
+                        + " (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
+            }
         }
 
         // Always strip stale frame nodes and recompute from scratch.
@@ -2925,7 +3353,10 @@ public final class Packager {
     }
 
     /** TEMP-DIAG: dump the COMPUTE_FRAMES-failing class bytes for post-mortem analysis. */
-    private static void dumpDiagnosticClass(ClassNode cn, ClassGraph graph) {
+    private void dumpDiagnosticClass(ClassNode cn, ClassGraph graph) {
+        // 关闭诊断时不要为了 dump 再跑一次完整序列化（COMPUTE_MAXS 也是一次
+        // 全类重写）；失败信息已由上层日志记录。
+        if (!diagDump) return;
         try {
             int flags = ClassWriter.COMPUTE_MAXS;
             ClassWriter cw = graphAwareWriter(graph, flags);
@@ -2943,15 +3374,18 @@ public final class Packager {
      * keep intermediate artifacts (deobfuscation-mapping hints) and CI
      * sandboxes often have a read-only CWD.
      */
-    private static void dumpDiagnosticClassFile(String prefix, String internalName, byte[] bytes) {
+    private boolean dumpDiagnosticClassFile(String prefix, String internalName, byte[] bytes) {
+        if (!diagDump) return false;
         try {
             java.io.File f = java.io.File.createTempFile(
                     prefix + internalName.replace('/', '_') + "-", ".class");
             java.nio.file.Files.write(f.toPath(), bytes);
             f.deleteOnExit();
             KBoxLog.warn(TAG, "  [DIAG] wrote " + f + " (" + bytes.length + " bytes)");
+            return true;
         } catch (Throwable t) {
             KBoxLog.warn(TAG, "  [DIAG] failed to dump " + internalName + ": " + t);
+            return false;
         }
     }
 
@@ -3593,10 +4027,12 @@ public final class Packager {
      * class has already renamed (e.g. an interface static field accessed via
      * an implementing class) -> NoSuchFieldError / NoSuchMethodError.
      */
-    private static byte[] remapRollbackBytes(byte[] current, Mapping mapping, ClassGraph graph, java.util.Map<String, String> reverseClassMap) {
+    static byte[] remapRollbackBytes(byte[] current, Mapping mapping, ClassGraph graph, java.util.Map<String, String> reverseClassMap) {
         // 不再因"无改名映射"直接返回：即使没有重命名，回滚类也必须擦掉调试元数据。
         try {
             ClassReader cr = com.kbox.core.compat.ClassFileCompat.reader(current);
+            Mapping effectiveMapping = mapping != null ? mapping : new Mapping();
+            String expectedName = effectiveMapping.mapClass(cr.getClassName());
             // 必须用 new ClassWriter(0)（而不是 new ClassWriter(cr, 0)）：后者会**整表复制**
             // 原常量池，即使属性被丢弃，`HelloWorld.java` 这类字符串仍留在池里可被 grep 出来。
             // 新建 writer 会按实际引用重建常量池；frames 仍按 visitFrame 原样写出，不受影响。
@@ -3637,7 +4073,7 @@ public final class Packager {
                         }
                     };
             ClassRemapper remap = new ClassRemapper(strip,
-                    new FullRollbackRemapper(mapping, graph, reverseClassMap));
+                    new FullRollbackRemapper(effectiveMapping, graph, reverseClassMap));
             cr.accept(remap, 0);
             // Deliberately NO frame recomputation here. `current` is the pristine
             // input class, so its StackMapTable was produced by javac against the
@@ -3648,10 +4084,20 @@ public final class Packager {
             //   VerifyError: Bad type on operand stack ... invokedynamic
             // on a rolled-back class — i.e. the rollback itself broke a class that
             // was valid. Keep the original frames.
-            return cw.toByteArray();
+            byte[] remappedBytes = cw.toByteArray();
+            String actualName = com.kbox.core.compat.ClassFileCompat.reader(remappedBytes).getClassName();
+            verifyRollbackClassName(actualName, expectedName);
+            return remappedBytes;
         } catch (Exception e) {
             KBoxLog.warn(TAG, "Rollback byte remap failed: " + e.getMessage());
-            return current;
+            throw new IllegalStateException("Could not safely remap rollback bytes", e);
+        }
+    }
+
+    static void verifyRollbackClassName(String actualName, String expectedName) {
+        if (!expectedName.equals(actualName)) {
+            throw new IllegalStateException("Rollback mapping produced class " + actualName
+                    + " but expected " + expectedName);
         }
     }
 

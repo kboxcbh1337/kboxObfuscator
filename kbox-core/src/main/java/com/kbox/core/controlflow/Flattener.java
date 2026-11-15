@@ -85,6 +85,11 @@ final class Flattener {
         else KBoxLog.debug(TAG, msg);
     }
 
+    /** Avoid building per-method log strings when neither sink is enabled. */
+    private static boolean cfLoggable() {
+        return ControlFlowObfuscator.verboseCf || KBoxLog.isDebug();
+    }
+
     static boolean flatten(MethodNode mn, int strength, String owner) {
         // KBX-CF-18: the transform-shape randomness (mix constants, pair
         // draws, fake-key count, block order) comes from a deterministic
@@ -97,9 +102,11 @@ final class Flattener {
         int branches = countBranches(mn);
         String reason = checkEligibility(mn, strength);
         if (reason != null) {
-            cfLog("      skip " + mn.name + mn.desc
-                    + " insn=" + insnSize + " branches=" + branches
-                    + " [" + reason + "]");
+            if (cfLoggable()) {
+                cfLog("      skip " + mn.name + mn.desc
+                        + " insn=" + insnSize + " branches=" + branches
+                        + " [" + reason + "]");
+            }
             return false;
         }
         try {
@@ -114,14 +121,18 @@ final class Flattener {
             mn.maxStack = work.maxStack;
             if (work.tryCatchBlocks != null) mn.tryCatchBlocks = work.tryCatchBlocks;
             if (work.localVariables != null) mn.localVariables = work.localVariables;
-            cfLog("      flat " + mn.name + mn.desc
-                    + " insn=" + insnSize + "->" + mn.instructions.size()
-                    + " blocks=" + bc + " branches=" + branches);
+            if (cfLoggable()) {
+                cfLog("      flat " + mn.name + mn.desc
+                        + " insn=" + insnSize + "->" + mn.instructions.size()
+                        + " blocks=" + bc + " branches=" + branches);
+            }
             return true;
         } catch (SkipFlatten sf) {
-            cfLog("      skip " + mn.name + mn.desc
-                    + " insn=" + insnSize + " branches=" + branches
-                    + " [" + sf.getMessage() + "]");
+            if (cfLoggable()) {
+                cfLog("      skip " + mn.name + mn.desc
+                        + " insn=" + insnSize + " branches=" + branches
+                        + " [" + sf.getMessage() + "]");
+            }
             return false;
         } catch (Exception e) {
             KBoxLog.warn(TAG, "Flatten aborted for " + mn.name + mn.desc
@@ -739,6 +750,14 @@ final class Flattener {
                 }
             }
         }
+        // Build the runtime key-mix once and PROVE it agrees with mixEval() on
+        // every real (A, B) pair plus fixed edge samples. A divergence (e.g.
+        // ISHR where mixEval uses >>>) produces a dispatcher whose keys never
+        // match, so the method throws from the default stub at run time —
+        // a class of defect that no frame check can catch.
+        InsnList mixSeq = new InsnList();
+        emitMix(mixSeq, mixR1, mixC1, mixC2, mixUshr, mixR2, mixC3);
+        verifyMix(mixSeq, pairA, pairB, keyOf, mixR1, mixC1, mixC2, mixUshr, mixR2, mixC3);
         for (int bi = 0; bi < leadersRaw.size(); bi++) {
             AbstractInsnNode blockStart = leadersRaw.get(bi);
             AbstractInsnNode end = (bi + 1 < leadersRaw.size()) ? leadersRaw.get(bi + 1) : null;
@@ -865,19 +884,10 @@ final class Flattener {
         //   t  = t * c1  (+ c2)
         //   t ^= (ushr ? t >>> r2 : t << r2)
         //   key = t * c3
-        pushInt(head, mixR1);
-        head.add(new InsnNode(Opcodes.ISHR));
-        head.add(new InsnNode(Opcodes.IXOR));
-        pushInt(head, mixC1);
-        head.add(new InsnNode(Opcodes.IMUL));
-        pushInt(head, mixC2);
-        head.add(new InsnNode(Opcodes.IADD));
-        head.add(new InsnNode(Opcodes.DUP));
-        pushInt(head, mixR2);
-        head.add(new InsnNode(mixUshr ? Opcodes.IUSHR : Opcodes.ISHL));
-        head.add(new InsnNode(Opcodes.IXOR));
-        pushInt(head, mixC3);
-        head.add(new InsnNode(Opcodes.IMUL));
+        // Emitted by emitMix() and validated against mixEval() first (see
+        // verifyMix): a silent divergence between the two makes every real
+        // case key miss, and the method dies in the default stub.
+        head.add(mixSeq);
         int total = byKey.size();
         int[] keys = new int[total];
         LabelNode[] lbls = new LabelNode[total];
@@ -919,6 +929,119 @@ final class Flattener {
         t = t * c1 + c2;
         t ^= ushr ? (t >>> r2) : (t << r2);
         return t * c3;
+    }
+
+    /**
+     * Emits the runtime form of {@link #mixEval} for an {@code (a, b)} pair
+     * already on the operand stack. This is the ONLY place the dispatcher mix
+     * is generated; {@link #verifyMix} then executes the emitted list and
+     * compares it with {@link #mixEval} so the two can never drift apart.
+     */
+    private static void emitMix(InsnList out, int r1, int c1, int c2,
+                                boolean ushr, int r2, int c3) {
+        pushInt(out, r1);
+        // IUSHR (>>>) — mixEval uses `b >>> r1`. An arithmetic shift here
+        // diverges for negative b (half of all pairs).
+        out.add(new InsnNode(Opcodes.IUSHR));
+        out.add(new InsnNode(Opcodes.IXOR));
+        pushInt(out, c1);
+        out.add(new InsnNode(Opcodes.IMUL));
+        pushInt(out, c2);
+        out.add(new InsnNode(Opcodes.IADD));
+        out.add(new InsnNode(Opcodes.DUP));
+        pushInt(out, r2);
+        out.add(new InsnNode(ushr ? Opcodes.IUSHR : Opcodes.ISHL));
+        out.add(new InsnNode(Opcodes.IXOR));
+        pushInt(out, c3);
+        out.add(new InsnNode(Opcodes.IMUL));
+    }
+
+    /**
+     * Build-time proof that the emitted mix sequence computes exactly the case
+     * keys stored in {@code keyOf}. Runs the emitted instructions through a
+     * tiny int stack machine on every real (A, B) pair plus boundary samples
+     * and refuses to flatten on any mismatch — a wrong key means the dispatcher
+     * silently falls into its throwing default at run time.
+     */
+    private static void verifyMix(InsnList mix, int[] pairA, int[] pairB, int[] keyOf,
+                                  int r1, int c1, int c2, boolean ushr, int r2, int c3) {
+        int[][] edge = {
+                {0, 0}, {1, -1}, {-1, 1}, {-1, -1},
+                {Integer.MIN_VALUE, Integer.MAX_VALUE},
+                {Integer.MAX_VALUE, Integer.MIN_VALUE},
+        };
+        for (int[] e : edge) {
+            if (evalMix(mix, e[0], e[1]) != mixEval(e[0], e[1], r1, c1, c2, ushr, r2, c3)) {
+                throw new SkipFlatten("mix self-check failed on edge sample");
+            }
+        }
+        for (int i = 0; i < pairA.length; i++) {
+            if (evalMix(mix, pairA[i], pairB[i]) != keyOf[i]) {
+                throw new SkipFlatten("mix self-check failed on block " + i);
+            }
+        }
+    }
+
+    /** Minimal int stack machine for the sequences produced by {@link #emitMix}. */
+    private static int evalMix(InsnList mix, int a, int b) {
+        int[] st = new int[16];
+        int sp = 0;
+        st[sp++] = a;
+        st[sp++] = b;
+        for (AbstractInsnNode n = mix.getFirst(); n != null; n = n.getNext()) {
+            int op = n.getOpcode();
+            switch (op) {
+                case Opcodes.ICONST_M1: case Opcodes.ICONST_0: case Opcodes.ICONST_1:
+                case Opcodes.ICONST_2: case Opcodes.ICONST_3: case Opcodes.ICONST_4:
+                case Opcodes.ICONST_5:
+                    st[sp++] = op - Opcodes.ICONST_0;
+                    break;
+                case Opcodes.BIPUSH: case Opcodes.SIPUSH:
+                    st[sp++] = ((IntInsnNode) n).operand;
+                    break;
+                case Opcodes.LDC:
+                    st[sp++] = ((Integer) ((LdcInsnNode) n).cst);
+                    break;
+                case Opcodes.DUP:
+                    st[sp] = st[sp - 1];
+                    sp++;
+                    break;
+                case Opcodes.IUSHR: {
+                    int d = st[--sp], v = st[--sp];
+                    st[sp++] = v >>> d;
+                    break;
+                }
+                case Opcodes.ISHR: {
+                    int d = st[--sp], v = st[--sp];
+                    st[sp++] = v >> d;
+                    break;
+                }
+                case Opcodes.ISHL: {
+                    int d = st[--sp], v = st[--sp];
+                    st[sp++] = v << d;
+                    break;
+                }
+                case Opcodes.IXOR: {
+                    int y = st[--sp], x = st[--sp];
+                    st[sp++] = x ^ y;
+                    break;
+                }
+                case Opcodes.IADD: {
+                    int y = st[--sp], x = st[--sp];
+                    st[sp++] = x + y;
+                    break;
+                }
+                case Opcodes.IMUL: {
+                    int y = st[--sp], x = st[--sp];
+                    st[sp++] = x * y;
+                    break;
+                }
+                default:
+                    throw new SkipFlatten("mix self-check: unsupported opcode " + op);
+            }
+        }
+        if (sp != 1) throw new SkipFlatten("mix self-check: stack depth " + sp);
+        return st[0];
     }
 
     /**

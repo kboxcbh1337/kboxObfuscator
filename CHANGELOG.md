@@ -4,6 +4,19 @@
 
 ---
 
+## NextGen20261115 — 2026-11-15 (Maven version 3.0.6)
+
+### 变更
+
+- 发布名称统一为 **KBox Obfuscator NextGen**，并更新 CLI、GUI、构建产物及用户文档中的项目名称。
+- 明确记录 VMP 的每方法密钥与映射多样性，以及共享解释器语义表的结构边界。
+- 增加可复现的 VMP-only 微基准、原始样本 CSV、映射/加密往返回归测试和受限 arithmetic-loop lifting 证明。
+- 更新自定义源码可用许可证与项目主页文案，移除未经验证的商业级、绝对防护和性能宣传。
+
+### 验证
+
+- JDK 17 / Maven `verify` 与 `tools/vmp-eval/run.ps1` 的实际结果见 [VMP 评估报告](docs/reports/VMP-EVALUATION-NextGen20261115.md)。
+
 ## 3.0.5 — 2026-10-24
 
 ### 修复
@@ -38,6 +51,49 @@
 
 - chained unwind（`UNW_FLAG_CHAININFO`）未平移，未标注为支持。
 - 延迟导入、序号导出的序号连续性、并发调用、AV 共存未测试。
+
+---
+
+## 3.0.6 — 2026-10-25
+
+### 新增
+
+- **AegisVM 定制 JVM 接入 GUI / CLI**（独立模式，不与常规混淆叠加）
+  - GUI 开关「AegisVM 定制 JVM」与 CLI `--aeg-protect` / `--aeg-out` / `--aeg-container`
+    / `--aeg-seed` / `--aeg-verify`；产出 `<out>.jar` + `<out>.jar.aeg`。
+  - 结果摘要与日志给出启动命令：`java -Dkbox.aeg.file=<out>.jar.aeg -jar <out>.jar`。
+
+### 修复
+
+- **Windows 下受保护方法字节码在 Metaspace 中长期明文**
+  - 定制 JVM 在 `link_methods()` 之后立即把 ConstMethod 字节体换成密文，只在解释执行
+    窗口内解密：方法入口（`generate_normal_entry`）解密，`remove_activation()` 重新加密
+    ——正常返回、异常展开、PopFrame、ForceEarlyReturn 共用这一个出口；`count` 记录并发
+    与递归层数，归零才重新加密。
+  - 密文改为由「链接后的字节码」派生。原实现以容器内方法体为源，实测 `main` / `greet`
+    校验失配：JVM 在 `rewrite_class()` 里把成员引用的常量池索引改写为 CP Cache 索引，
+    而容器保存的是改写前的字节码。
+  - 装载容器时关闭 `RewriteBytecodes`：模板解释器会就地改写字节码（`iload`/`aload` 快路径、
+    字符串 `ldc`、字段快路径），会破坏「静态字节体 = 密文」的不变式（实测 `drift`）。
+  - 自检：`before_exit()` 输出 `AegisVM check: windows=N ciphertext=N drift=0 open=0`，
+    即退出时没有未关闭的窗口、没有字节体偏离密文。`-Dkbox.aeg.debug` 可额外打印入口解密
+    后的前 4 字节与漂移详情。
+
+### 验证
+
+`_aegis/smoke.ps1`：样本含 8 个受保护方法（2 个类）。普通 JVM 运行抛 `NullPointerException`；
+定制 JVM 输出 `add=3 greet=hi x loop=10` / `unwind=1 boom=25 rec=15 hot=3` / `mt=ok`
+（覆盖异常展开、递归、嵌套受保护调用、4 线程 × 2000 次并发），自检
+`windows=8 ciphertext=8 drift=0 open=0`。
+
+### 已知限制
+
+- 受保护帧存活期间，其字节体必然是 Metaspace 明文；彻底消除需指令级按需解码解释器，
+  而 Windows 无 Zero 移植（本机 WSL 的 `vmcompute` 不可用）。
+- 原始 class 文件字节仍在 C 堆常驻（`klassFactory` 需要一次，但解析结束点不可观测），
+  进程内存转储仍可恢复字节码。
+- 仅支持 x86_64 / LP64（非 LP64 直接 fail-closed）；其它 JVMTI 面（class 文件字节、
+  retransform）未审计。
 
 ---
 

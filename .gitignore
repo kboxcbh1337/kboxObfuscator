@@ -17,3 +17,6 @@ dist/
 
 # Local verification scratch (test jars / configs)
 _verify/
+
+# Per-run coverage output (curated evaluation data lives under docs/reports/)
+vmp-coverage.txt

@@ -1,0 +1,52 @@
+name: ALLMAX adaptation gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  allmax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # setup-java leaves the LAST configured JDK on PATH; build.ps1 and the
+      # matrix runner pick concrete tool paths, so ordering does not matter.
+      - name: Verify Maven modules and tests
+        shell: pwsh
+        run: mvn -B clean verify
+
+      - name: Assemble standalone CLI
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Run ALLMAX matrix (12 fixtures x 4 profiles)
+        shell: pwsh
+        run: |
+          $j8  = (Get-ChildItem "$env:JAVA_HOME_8_X64\bin\java.exe" -ErrorAction SilentlyContinue).FullName
+          if (-not $j8) { $j8 = "java" }
+          ./tools/allmax/run-allmax.ps1 -Java17 "$env:JAVA_HOME_17_X64\bin\java.exe" -Java8 $j8
+
+      - name: Upload matrix reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allmax-reports
+          path: |
+            dist/allmax/allmax-matrix.md
+            dist/allmax/allmax-matrix.json
+            dist/allmax/logs/

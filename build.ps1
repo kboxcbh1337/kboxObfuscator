@@ -1,7 +1,7 @@
 ﻿# =====================================================================
-# build.ps1 - KBox Obfuscator 手工构建（无需 Maven）
+# build.ps1 - KBox Obfuscator NextGen 手工构建（无需 Maven）
 #
-# 产出: dist/kboxObfuscatorb3.jar —— 与 v2.1 同构的 fat jar
+# 产出: dist/kbox-obfuscator-nextgen-3.0.6.jar —— 自包含 fat jar
 #       （kbox-core + kbox-cli + kbox-gui + ASM + kotlinx-metadata + kotlin-stdlib）
 #
 # 模块发布目标:
@@ -30,7 +30,7 @@ if (-not $BuildDir) {
 $Classes = Join-Path $BuildDir 'classes'
 $Libs    = Join-Path $BuildDir 'libs'
 $Dist    = Join-Path $Root 'dist'
-$JarOut  = Join-Path $Dist 'kboxObfuscatorb3.jar'
+$JarOut  = Join-Path $Dist 'kbox-obfuscator-nextgen-3.0.6.jar'
 
 # 运行时依赖（asm-util 需要 asm-analysis；kotlinx-metadata 需要 kotlin-stdlib）
 $Deps = @(
@@ -70,6 +70,9 @@ function Invoke-JavacModule([string]$module, [string]$release, [string]$cp) {
 
 # kbox-core 先于 cli/gui（后二者依赖它）
 Invoke-JavacModule 'kbox-core' '8'  $DepCp
+# kbox-agent：通用 Java Agent 引导器（--release 8，覆盖 Java 8–27）。
+# 其类会在 AEG 保护时被内嵌进被保护 jar，因此必须留在 dist jar 中。
+Invoke-JavacModule 'kbox-agent' '8' $DepCp
 Invoke-JavacModule 'kbox-gui'  '17' ($Classes + ';' + $DepCp)
 Invoke-JavacModule 'kbox-cli'  '8'  ($Classes + ';' + $DepCp)
 
@@ -79,7 +82,12 @@ Invoke-JavacModule 'kbox-cli'  '8'  ($Classes + ';' + $DepCp)
 # 因此自检失败时重编 kbox-core 原位补齐，最多重试 3 次。
 $MustClasses = @('com\kbox\core\silentshield\AuditOrchestrator.class',
                  'com\kbox\cli\ProtectorCli.class',
-                 'com\kbox\core\shield\ShieldPacker.class')
+                 'com\kbox\core\shield\ShieldPacker.class',
+                 'com\kbox\agent\KboxAegAgent.class',
+                 'com\kbox\agent\AegLauncher.class',
+                 'com\kbox\agent\AegContainerReader.class',
+                 'com\kbox\agent\AegCrypto.class',
+                 'com\kbox\agent\AegClassLoader.class')
 function Test-MustClasses {
     foreach ($m in $MustClasses) {
         if (-not (Test-Path (Join-Path $Classes $m))) { return $false }
@@ -88,8 +96,9 @@ function Test-MustClasses {
 }
 $mustOk = Test-MustClasses
 for ($i = 0; $i -lt 3 -and -not $mustOk; $i++) {
-    Write-Host "关键类缺失（外部干扰），重新编译 kbox-core 补齐 (尝试 $($i + 1))"
+    Write-Host "关键类缺失（外部干扰），重新编译 kbox-core/kbox-agent 补齐 (尝试 $($i + 1))"
     Invoke-JavacModule 'kbox-core' '8' $DepCp
+    Invoke-JavacModule 'kbox-agent' '8' $DepCp
     $mustOk = Test-MustClasses
 }
 if (-not $mustOk) { throw '关键类缺失（多次修复失败）' }

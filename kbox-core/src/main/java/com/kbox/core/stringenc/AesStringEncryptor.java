@@ -156,16 +156,17 @@ public final class AesStringEncryptor {
     private final AtomicInteger nextId = new AtomicInteger();
     private final AtomicInteger encrypted = new AtomicInteger();
 
-    // ---- S7: 字符串密钥 KBNL 会话绑定 ----
+    // ---- S7: 字符串密钥按构建种子分域 ----
     // 现状：256 字节表 T 以 static final byte[] 明文落 holder 的 <clinit>，
     // 反编译器/静态扫描可直接读出密钥材料。
-    // 修复：构建期用 KbnlKey.derive(D, S)（硬件指纹绑定的确定性派生，与 KBNL
-    // blob 密钥同源、同机部署模型）把 T 盲化为 T'(i)=T(i)^K(i mod 32) 落 holder；
+    // 修复：构建期用 KbnlKey.derive(D, S)（基于产物内 per-build seed 的确定性派生，
+    // 与 KBNL blob 密钥同源）把 T 盲化为 T'(i)=T(i)^K(i mod 32) 落 holder；
     // 运行期 holder <clinit> 先 derive(D,S) 重建 K，再 XOR 还原 T。静态拿到 holder
-    // 只看到盲化字节和常数，无法不经 KbnlKey 直接恢复密钥。
+    // 只看到盲化字节和常数，简单常量扫描无法直接恢复 T；这仍是混淆/分散，
+    // 不是产物之外的密钥保管边界。
     //
     // 硬约束遵守：不混入 sessionEpoch/perRun 因子（那些只进 ephemeralKey），
-    // derive() 是确定性稳定键（build↔run 同机一致）；一处独立 domain tag 只
+    // derive() 是确定性稳定键（build↔run 对同一产物一致）；一处独立 domain tag 只
     // 消耗 A8 K_USE_CAP(16) 中的 1 次，合法进程不越线。
     /** Dedicated KbnlKey domain tag for the string-key material (gorge from blobs). */
     private int strDomainTag;
@@ -660,7 +661,7 @@ public final class AesStringEncryptor {
             cl.add(new InsnNode(Opcodes.BASTORE));
         }
         cl.add(new FieldInsnNode(Opcodes.PUTSTATIC, holder, "S", "[B"));
-        // K = KbnlKey.derive(D, S)   -> local0 (byte[32], deterministic hardware-bound)
+        // K = KbnlKey.derive(D, S) -> local0 (byte[32], deterministic per product)
         cl.add(new FieldInsnNode(Opcodes.GETSTATIC, holder, "D", "I"));
         cl.add(new FieldInsnNode(Opcodes.GETSTATIC, holder, "S", "[B"));
         cl.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/kbox/runtime/KbnlKey",

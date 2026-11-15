@@ -7,17 +7,17 @@
     <parent>
         <groupId>com.kbox</groupId>
         <artifactId>kbox-obfuscator</artifactId>
-        <version>3.0.4</version>
+        <version>3.0.6</version>
     </parent>
 
     <artifactId>kbox-gui</artifactId>
-    <name>KBox GUI</name>
+    <name>KBox Obfuscator NextGen GUI</name>
 
     <dependencies>
         <dependency>
             <groupId>com.kbox</groupId>
             <artifactId>kbox-core</artifactId>
-            <version>3.0.4</version>
+            <version>3.0.6</version>
         </dependency>
     </dependencies>
 

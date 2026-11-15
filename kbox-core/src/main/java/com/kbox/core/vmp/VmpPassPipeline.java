@@ -21,6 +21,8 @@ public final class VmpPassPipeline {
         public final byte[] code;
         public final int[][] exceptions;
         public final int stateVarIdx;
+        public com.kbox.core.verification.SmtVerifier.VerificationResult verification;
+        public boolean rolledBack;
 
         public Result(byte[] code, int[][] exceptions) {
             this(code, exceptions, -1);
@@ -31,6 +33,17 @@ public final class VmpPassPipeline {
             this.exceptions = exceptions;
             this.stateVarIdx = stateVarIdx;
         }
+    }
+
+    /** Commit a post-pass only when the verifier has positive evidence. */
+    public static Result verifyOrOriginal(byte[] code, int[][] exceptions, Result candidate) {
+        com.kbox.core.verification.SmtVerifier.VerificationResult verdict =
+                com.kbox.core.verification.SmtVerifier.verifyTransformation(
+                        code, exceptions, candidate.code, candidate.exceptions);
+        Result result = verdict.equivalent ? candidate : new Result(code, exceptions);
+        result.verification = verdict;
+        result.rolledBack = !verdict.equivalent;
+        return result;
     }
 
     // ---- Public entry points ----
@@ -84,49 +97,11 @@ public final class VmpPassPipeline {
 
     /** Return the total byte-length of a VMP instruction starting at {@code code[offset]}. */
     private static int instrLen(byte[] code, int offset) {
-        int op = code[offset] & 0xFF;
-        switch (op) {
-            case 0xFF: return 1;                              // END
-            case 0x01: return 1;                              // ACONST_NULL
-            case 0x02: case 0x04: case 0x06: case 0x07: return 5; // ICONST,FCONST,STRING,CLASS
-            case 0x03: case 0x05: return 9;                   // LCONST,DCONST
-            case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: return 3; // ILOAD..ALOAD
-            case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: return 3; // ISTORE..ASTORE
-            case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
-            case 0x25: case 0x26: case 0x27: case 0x28: case 0x29:
-            case 0x2A: case 0x2B: return 1;                   // IADD..IXOR
-            case 0x2C: return 7;                              // IINC
-            case 0x2D: case 0x2E: case 0x2F: return 1;        // I2L,I2F,I2D
-            case 0x30: case 0x31: case 0x32: case 0x33: case 0x34:
-            case 0x35: case 0x36: case 0x37: case 0x38: case 0x39:
-            case 0x3A: case 0x3B: case 0x3C: case 0x3D:
-            case 0x3E: case 0x3F: return 5;                   // IFxx,GOTO
-            case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: return 1; // POP..SWAP
-            case 0x50: case 0x51: case 0x52: case 0x53: return 5; // GETSTATIC..PUTFIELD
-            case 0x60: case 0x61: case 0x62: case 0x63: return 5; // INVOKEVIRTUAL..INVOKEINTERFACE
-            case 0x70: case 0x71: case 0x72: return 5;        // NEW,NEWARRAY,ANEWARRAY
-            case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
-            case 0x7A: case 0x7B: case 0x7C: case 0x7D:
-            case 0x7E: case 0x7F: return 1;                   // ARRAYLENGTH..SASTORE
-            case 0x78: case 0x79: return 5;                   // CHECKCAST,INSTANCEOF
-            case 0x80: case 0x81: case 0x82: return 1;        // MONITORENTER,MONITOREXIT,ATHROW
-            case 0x90: case 0x91: case 0x92: case 0x93:
-            case 0x94: case 0x95: return 1;                   // IRETURN..RETURN
-            case 0xA0: case 0xA1: case 0xA2: case 0xA3: case 0xA4:
-            case 0xA5: case 0xA6: case 0xA7: case 0xA8: case 0xA9:
-            case 0xAA: case 0xAB: return 1;                   // L2I..I2S
-            case 0xAC: case 0xAD: case 0xAE: case 0xAF: case 0xB0:
-            case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5:
-            case 0xB6: case 0xB7: case 0xB8: return 1;        // LCMP..LXOR
-            case 0xB9: case 0xBA: case 0xBB: case 0xBC: case 0xBD:
-            case 0xBE: case 0xBF: case 0xC0: case 0xC1: case 0xC2:
-            case 0xC3: case 0xC4: return 1;                   // FADD..DNEG
-            case 0xC5: case 0xC6: case 0xC7: case 0xC8: return 1; // FCMPL..DCMPG
-            case 0xC9: return 5;                              // IF_ACMPNE
-            case 0xCA: case 0xCB: case 0xCC: case 0xCD: return 1; // DUP_X2..DUP2_X2
-            case 0xF0: return 9;                              // FRAME
-            default:   return 1;
-        }
+        if (offset < 0 || offset >= code.length) throw new IllegalArgumentException("Invalid pc");
+        int operands = VmpOp.operandBytes(code[offset] & 255);
+        if (operands < 0 || operands > code.length - offset - 1)
+            throw new IllegalArgumentException("Unknown/truncated VMP instruction at " + offset);
+        return operands + 1;
     }
 
     /** Read a big-endian 32-bit int from {@code code[offset]}. */
@@ -926,42 +901,14 @@ public final class VmpPassPipeline {
             // exceptions would bypass their catch and escape the method.
             Map<Integer, Integer> offsetMap = new HashMap<>();
             int newOffset = 0;
-            for (Block b : blocks) {
-                int mapped;
-                int pos = b.start;
-                while (pos < b.end) {
-                    int len = instrLen(code, pos);
+            for (Block block : blocks) {
+                newOffset += BOGUS_PREFIX;
+                for (int pos = block.start; pos < block.end;) {
                     offsetMap.put(pos, newOffset);
-                    int m = newOffset + len;
-                    // Guard against degenerate zero-length instructions.
-                    if (m == newOffset) { offsetMap.put(pos, newOffset + 1); newOffset += 1; pos += 1; continue; }
-                    newOffset = m;
+                    int len = instrLen(code, pos);
+                    newOffset += len;
                     pos += len;
                 }
-                mapped = newOffset + BOGUS_PREFIX;        // address of this block's body
-                offsetMap.put(b.start, mapped - BOGUS_PREFIX);
-                newOffset = mapped + (b.end - b.start) - (pos - b.start);
-                newOffset += BOGUS_PREFIX;               // next block's bogus prefix is added below
-            }
-            // Correct finalization: ensure block bodies advance by BOGUS_PREFIX each.
-            {
-                Map<Integer, Integer> full = new HashMap<>();
-                int off = 0;
-                for (Block b : blocks) {
-                    int prefixStart = off;
-                    off += BOGUS_PREFIX;
-                    int pos = b.start;
-                    while (pos < b.end) {
-                        int len = instrLen(code, pos);
-                        if (len < 1) len = 1;
-                        full.put(pos, off);
-                        off += len;
-                        pos += len;
-                    }
-                    full.put(b.start, prefixStart + BOGUS_PREFIX);
-                }
-                full.put(oldEnd, off);
-                offsetMap.putAll(full);
             }
             offsetMap.put(oldEnd, newOffset);
 

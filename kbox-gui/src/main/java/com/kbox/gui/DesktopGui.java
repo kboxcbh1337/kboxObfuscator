@@ -170,7 +170,7 @@ public final class DesktopGui {
     // 状态
     // ------------------------------------------------------------------
 
-    private final JFrame frame = new JFrame("KBox Obfuscator");
+    private final JFrame frame = new JFrame("KBox Obfuscator NextGen");
     private final JTextField inField = new JTextField();
     private final JTextField outField = new JTextField();
     private final JTextField cfgField = new JTextField();
@@ -342,10 +342,10 @@ public final class DesktopGui {
         foot.setOpaque(false);
         foot.setLayout(new BoxLayout(foot, BoxLayout.Y_AXIS));
         foot.setBorder(BorderFactory.createEmptyBorder(12, 22, 20, 22));
-        JLabel v = new JLabel("v3.0.3  ·  SROX ENGINE");
+        JLabel v = new JLabel("KBox Obfuscator NextGen · v3.0.6");
         v.setFont(MONO.deriveFont(10.5f));
         v.setForeground(new Color(0x5A6879));
-        JLabel s = new JLabel("构建期自研究表示变换");
+        JLabel s = new JLabel("JVM 保护与字节码混淆");
         s.setFont(UI.deriveFont(11f));
         s.setForeground(new Color(0x5A6879));
         foot.add(v);
@@ -723,6 +723,15 @@ public final class DesktopGui {
 
     private static final String[][] ALL_OPTIONS = {
         {"预设", "allMax", "最大强度（allMax，一键全开）", "bool", "false", "0", "0"},
+
+        {"Protection Engine / KRYPTON-X", "kryptonX.enabled", "Enable KRYPTON-X 7.0", "bool", "false", "0", "0"},
+        {"Protection Engine / KRYPTON-X", "kryptonX.mode", "KX 模式（traditional|semantic-protection|hybrid）", "text", "semantic-protection", "0", "0"},
+        {"Protection Engine / KRYPTON-X", "kryptonX.grain.enabled", "Grain 受保护语义容器", "bool", "true", "0", "0"},
+        {"Protection Engine / KRYPTON-X", "kryptonX.language.enabled", "Language（IR 规范/校验器）", "bool", "true", "0", "0"},
+        {"Protection Engine / KRYPTON-X", "kryptonX.cryptography.enabled", "Cryptography（JCA approved）", "bool", "true", "0", "0"},
+        {"Protection Engine / KRYPTON-X", "kryptonX.authorization.enabled", "Authorization 授权上下文", "bool", "true", "0", "0"},
+        {"Protection Engine / KRYPTON-X", "kryptonX.leakage.enabled", "Leakage 泄漏分类报告", "bool", "true", "0", "0"},
+        {"Protection Engine / KRYPTON-X", "kryptonX.compatibility.strict", "Compatibility strict（拒绝冲突组合）", "bool", "true", "0", "0"},
 
         {"基础 / 重命名", "renameIdentifiers", "标识符重命名", "bool", "true", "0", "0"},
         {"基础 / 重命名", "renamePackages", "包名重命名", "bool", "false", "0", "0"},

@@ -18,11 +18,14 @@ import com.kbox.core.resource.ResourceNameObfuscator;
 import com.kbox.core.stringenc.StringEncryptor;
 import com.kbox.core.vmp.VmpMethodInjector;
 import com.kbox.core.vmp.VmpTranslator;
+import com.kbox.kx.KxModule;
+import com.kbox.kx.config.KxConfig;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -30,6 +33,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 /**
  * Top-level orchestrator. Runs the full pipeline against one input jar and
@@ -112,6 +116,7 @@ public final class ProtectionPipeline {
         if (cfg.isEnableBfvm()) n++;
         if (cfg.isEnableOtp()) n++;
         if (cfg.isProtectNativeLibs()) n++;
+        if (cfg.isKryptonXEnabled()) n++;
         if (cfg.getMappingFile() != null && !cfg.getMappingFile().isEmpty()) n++;
         return n;
     }
@@ -126,7 +131,9 @@ public final class ProtectionPipeline {
         // the statics with an explicit per-instance BuildContext is the R5
         // architectural follow-up.
         synchronized (ProtectionPipeline.class) {
-            runLocked();
+            try (BuildStateScope state = new BuildStateScope()) {
+                runLocked();
+            }
         }
     }
 
@@ -171,7 +178,7 @@ public final class ProtectionPipeline {
 
         long startMs = System.currentTimeMillis();
         KBoxLog.info(TAG, "========================================================");
-        KBoxLog.info(TAG, "KBox Obfuscator — Java application protection");
+        KBoxLog.info(TAG, "KBox Obfuscator NextGen — JVM application protection");
         KBoxLog.info(TAG, "========================================================");
         KBoxLog.info(TAG, "Input jar:  " + inputJar);
         KBoxLog.info(TAG, "Output jar: " + outputJar);
@@ -855,6 +862,11 @@ public final class ProtectionPipeline {
         }
         KBoxLog.progress(100, "All classes remapped (" + renameTotal + " total)");
 
+        // 类名字符串常量同步改名：Class.forName("旧名") 这类反射入口在重命名后
+        // 会指向不存在的类（反射门则直接判越权，抛 SecurityException("KBox")）。
+        // 必须排在字符串加密之前，让加密后的密文解出的就是新名。
+        com.kbox.core.reflection.ClassNameStringRemapper.apply(graph.getClasses(), classMap);
+
         // Remap JNIC/VMP method keys to use renamed class names so
         // JNI_OnLoad's FindClass uses the post-rename class name.
         remapNativeMethodKeys(cfg, mapping);
@@ -882,7 +894,8 @@ public final class ProtectionPipeline {
 
         // ---- Stage 10b: Native crypto (master-key derivation layer) ----
         // Compiles + packs the optional native HKDF / decrypt-erase library so the
-        // hardware-bound master key is derived off the Java heap. Purely additive:
+        // product master key is derived off the Java heap. This is not hardware binding.
+        // Purely additive:
         // a null result simply means the runtime uses the byte-identical Java HKDF.
         byte[] nativeCryptoBlob = com.kbox.core.jnic.NativeCryptoBuilder.build(workDir, cfg);
         if (nativeCryptoBlob == null) {
@@ -1092,6 +1105,16 @@ public final class ProtectionPipeline {
             KBoxLog.info(TAG, "  Resource obfuscation disabled, skipping");
         }
 
+        // ---- Stage 13a: KRYPTON-X 7.0 integration (opt-in) ----
+        // Runs after the final resource pass and before native-lib packing /
+        // packaging, so KX sees the fully renamed, string-encrypted, VMP/BF-processed
+        // class tree and its artifacts travel through the same ClassGraph resource
+        // set (Packager copies them under META-INF/kbox/kx/).
+        if (cfg.isKryptonXEnabled()) {
+            KBoxLog.stage(++stage, totalStages, "KRYPTON-X integration (validate + semantic apply)");
+            runKryptonX(graph);
+        }
+
         // ---- Stage 13b: Native library packing (protectNativeLibs) ----
         // 自动扫描 jar 全部目录的 .dll/.so/.dylib：.dll 走 kboXShield PE 完整加壳
         // （含函数级虚拟化/变异/平坦化），so/dylib 加密降级；产物以 KBNL blob 形式
@@ -1150,6 +1173,84 @@ public final class ProtectionPipeline {
         KBoxLog.info(TAG, "Output: " + outputJar);
         KBoxLog.info(TAG, "========================================================");
         KBoxLog.complete("Done in " + (totalMs / 1000.0) + "s — " + totalClasses + " classes protected");
+    }
+
+    /**
+     * KRYPTON-X 接入层：只做配置转换、validate/apply 调用与产物注入，
+     * 不改动 {@link KxModule} 的任何语义。strict 拒绝直接抛错（不产出 jar）。
+     */
+    private void runKryptonX(ClassGraph graph) throws IOException {
+        KxConfig kxCfg = KxConfig.fromProperties(kryptonXProperties());
+        KxModule module = new KxModule();
+        KxModule.ValidationResult vr = module.validate(kxCfg);
+        for (String note : vr.getNotes()) {
+            KBoxLog.info(TAG, "  KX: " + note);
+        }
+        for (String warning : vr.getWarnings()) {
+            KBoxLog.warn(TAG, "  KX: " + warning);
+        }
+        if (!vr.isAccepted()) {
+            throw new IOException("KRYPTON-X rejected (strict="
+                    + kxCfg.isCompatibilityStrict() + "): " + vr.getErrors());
+        }
+        KBoxLog.info(TAG, "  KX config: " + kxCfg);
+
+        KxModule.KxPipelineInput input =
+                new KxModule.KxPipelineInput(graph.getClasses(), kxCfg, workDir);
+        KxModule.KxResult res = module.apply(input);
+        for (Map.Entry<String, String> e : res.getStats().entrySet()) {
+            KBoxLog.info(TAG, "  KX stat " + e.getKey() + "=" + e.getValue());
+        }
+        if (res.isRejected()) {
+            throw new IOException("KRYPTON-X rejected: " + res.getRejectionReason());
+        }
+        for (String failed : res.getFailedClasses()) {
+            KBoxLog.warn(TAG, "  KX class rolled back: " + failed);
+        }
+
+        Path kxDir = res.getOutputDir();
+        if (kxDir != null && Files.isDirectory(kxDir)) {
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(kxDir)) {
+                for (Path f : ds) {
+                    if (!Files.isRegularFile(f)) continue;
+                    byte[] bytes = Files.readAllBytes(f);
+                    String path = "META-INF/kbox/kx/" + f.getFileName().toString();
+                    graph.getResources().put(path, bytes);
+                    KBoxLog.info(TAG, "  KX artifact packaged: " + path
+                            + " (" + bytes.length + " bytes)");
+                }
+            }
+            KBoxLog.info(TAG, "  KX report: " + kxDir.resolve("report.txt"));
+        } else if (res.isDisabled()) {
+            KBoxLog.info(TAG, "  KX disabled by config (mode=traditional)");
+        }
+        KBoxLog.info(TAG, "  KX status: " + res.getStatus()
+                + ", success=" + res.isSuccess()
+                + ", failedClasses=" + res.getFailedClasses().size()
+                + ", skippedClasses=" + res.getSkippedClasses().size());
+    }
+
+    /** ProtectionConfig → kryptonX.* properties（取值已由 ConfigLoader 校验）。 */
+    private Properties kryptonXProperties() {
+        Properties p = new Properties();
+        p.setProperty("kryptonX.enabled", Boolean.toString(cfg.isKryptonXEnabled()));
+        p.setProperty("kryptonX.mode", cfg.getKryptonXMode());
+        p.setProperty("kryptonX.grain.enabled", Boolean.toString(cfg.isKryptonXGrain()));
+        p.setProperty("kryptonX.language.enabled", Boolean.toString(cfg.isKryptonXLanguage()));
+        p.setProperty("kryptonX.runtime.backend", cfg.getKryptonXRuntimeBackend());
+        p.setProperty("kryptonX.cryptography.enabled", Boolean.toString(cfg.isKryptonXCryptography()));
+        p.setProperty("kryptonX.cryptography.algorithmProfile", cfg.getKryptonXAlgorithmProfile());
+        p.setProperty("kryptonX.distributedKey.enabled", Boolean.toString(cfg.isKryptonXDistributedKey()));
+        p.setProperty("kryptonX.distributedKey.mode", cfg.getKryptonXDistributedKeyMode());
+        p.setProperty("kryptonX.authorization.enabled", Boolean.toString(cfg.isKryptonXAuthorization()));
+        p.setProperty("kryptonX.leakage.enabled", Boolean.toString(cfg.isKryptonXLeakage()));
+        p.setProperty("kryptonX.formalVerification.enabled",
+                Boolean.toString(cfg.isKryptonXFormalVerification()));
+        p.setProperty("kryptonX.hardwareValidation.enabled",
+                Boolean.toString(cfg.isKryptonXHardwareValidation()));
+        p.setProperty("kryptonX.compatibility.strict",
+                Boolean.toString(cfg.isKryptonXCompatibilityStrict()));
+        return p;
     }
 
     /** Resolves the application entry point: explicit override → manifest
@@ -1290,12 +1391,14 @@ public final class ProtectionPipeline {
                                 com.kbox.core.vmp.VmpPassPipeline.apply(
                                         r.code, r.exceptions, cfg.isObfuscateControlFlow());
 
-                        // SMT verification: check equivalence of original vs transformed.
-                        try {
-                            com.kbox.core.verification.SmtVerifier.verify(
-                                    "vmp-passes", r.code, passes.code);
-                        } catch (Exception smtEx) {
-                            KBoxLog.warn("vmp", "SMT verification skipped: " + smtEx.getMessage());
+                        // A verifier warning is not a commit decision. Keep the original
+                        // translation on DISPROVED or UNKNOWN, including handler changes.
+                        passes = com.kbox.core.vmp.VmpPassPipeline.verifyOrOriginal(
+                                r.code, r.exceptions, passes);
+                        if (passes.rolledBack) {
+                            coverage.addPassRollback(key, passes.verification.status.toString());
+                            KBoxLog.warn("vmp", "Post-pass rolled back for " + key + ": "
+                                    + passes.verification.status + " - " + passes.verification.detail);
                         }
 
                         // Rebuild the result with the transformed code. The bogus pass adds
@@ -1304,7 +1407,8 @@ public final class ProtectionPipeline {
                         int newMaxLocals = com.kbox.core.vmp.VmpPassPipeline
                                 .computeMaxLocals(passes.code);
                         r = new VmpTranslator.Result(passes.code, r.cpRaw,
-                                Math.max(r.maxLocals, newMaxLocals), r.maxStack, r.argCount,
+                                Math.max(r.maxLocals, newMaxLocals),
+                                r.maxStack + (passes.code == r.code ? 0 : 1), r.argCount,
                                 passes.exceptions, r.retSort);
                     } catch (Exception passEx) {
                         KBoxLog.warn("vmp", "VMP passes failed for " + key
@@ -1313,7 +1417,6 @@ public final class ProtectionPipeline {
 
                     perMethod.put(cn.name + "#" + mn.name + "#" + mn.desc, r);
                     idx++;
-                    coverage.addTranslated(key, r.code.length);
                     KBoxLog.progress(100 * idx / Math.max(total, 1),
                             "Translated " + idx + "/" + total + ": " + key);
                 } catch (Exception ex) {
@@ -1322,11 +1425,20 @@ public final class ProtectionPipeline {
                 }
             }
         }
+        Map<String, VmpTranslator.Result> translatedMethods = new HashMap<>(perMethod);
+        java.util.Set<String> injectedMethods = new java.util.HashSet<>();
         for (Map.Entry<String, ClassNode> e : graph.getClasses().entrySet()) {
-            injector.rewrite(e.getValue(), perMethod);
+            injectedMethods.addAll(injector.rewrite(e.getValue(), perMethod));
         }
-        KBoxLog.info(TAG, "  VMP: " + perMethod.size() + " methods injected");
-        coverage.write("vmp-coverage.txt");
+        for (Map.Entry<String, VmpTranslator.Result> e : translatedMethods.entrySet()) {
+            if (injectedMethods.contains(e.getKey())) {
+                coverage.addInjected(e.getKey(), e.getValue().code.length);
+            } else {
+                coverage.addInjectionFailed(e.getKey());
+            }
+        }
+        KBoxLog.info(TAG, "  VMP: " + injectedMethods.size() + " methods injected");
+        coverage.write(workDir.resolve("vmp-coverage.txt").toString());
     }
 
     /**

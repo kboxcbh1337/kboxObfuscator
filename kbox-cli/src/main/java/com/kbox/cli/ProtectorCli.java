@@ -33,10 +33,15 @@ public final class ProtectorCli {
 
     public static void main(String[] args) {
         // Java 8..27 startup compatibility line + advisory (never aborts).
-        com.kbox.core.compat.JavaRuntime.logStartup("KBox Obfuscator");
+        com.kbox.core.compat.JavaRuntime.logStartup("KBox Obfuscator NextGen");
         // 双击 / 无参数启动：默认打开桌面界面（命令行带参数才是指令操控）。
         if (args.length == 0) {
             launchGui(null, null, null, false);
+            return;
+        }
+        // AegisVM 定制 JVM 保护（独立模式，与常规混淆互斥）。
+        if (hasAegFlag(args)) {
+            System.exit(runAeg(args));
             return;
         }
         // kboXShield 独立产品入口（导入/导出契约 + 导出表校验 + 矩阵测试）。
@@ -80,8 +85,19 @@ public final class ProtectorCli {
         // config file must survive. Unconditionally overwriting it with a
         // hardcoded default silently disabled `neverFail=false` CI gating.
         Boolean neverFail = null;
+        // KRYPTON-X 7.0（--kx*）：null = 未给出，保留配置文件中的取值。
+        Boolean kxEnabled = null;
+        String kxMode = null;
+        Boolean kxStrict = null;
+        boolean kxNoGrain = false, kxNoAuthz = false, kxNoLeakage = false;
         String logFile = null;    // optional UTF-8 log tap (fixes console mojibake)
         String mainClass = null;  // --main-class: explicit application entry point
+        // 常规混淆后置 AEG（Agent 路线）：让"混淆输出"直接带上运行期引导。
+        boolean aegAfter = false;
+        boolean aegNoLauncher = false, aegNoScripts = false, aegNoAgent = false, aegJvmTrim = false;
+        String aegBundleJvm = null, aegAgentJar = null;
+        java.util.List<String> aegIncludePrefixes = new java.util.ArrayList<>();
+        long aegSeed = 0L;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--input": case "-i": in = next(args, i++); break;
@@ -103,9 +119,26 @@ public final class ProtectorCli {
                 case "--shield-native-output": case "--shieldNativeOutput":
                     shieldNativeOutput = bool(next(args, i++)); break;
                 case "--log": case "--log-file": logFile = next(args, i++); break;
+                // ---- 常规混淆后置 AEG（Java 8–27 通用 Agent 路线） ----
+                case "--aeg": aegAfter = true; break;
+                case "--aeg-agent": aegAgentJar = next(args, i++); break;
+                case "--aeg-no-agent": aegNoAgent = true; break;
+                case "--aeg-no-launcher": aegNoLauncher = true; break;
+                case "--aeg-no-scripts": aegNoScripts = true; break;
+                case "--aeg-bundle-jvm": aegBundleJvm = next(args, i++); break;
+                case "--aeg-jvm-trim": aegJvmTrim = true; break;
+                case "--aeg-seed": aegSeed = Long.parseLong(next(args, i++).trim()); break;
+                case "--aeg-include-prefix": aegIncludePrefixes.add(next(args, i++)); break;
                 // Explicit entry point for inputs without a manifest Main-Class
                 // (`java -cp out.jar <class>` launches).
                 case "--main-class": case "--mainClass": mainClass = next(args, i++); break;
+                // ---- KRYPTON-X 7.0（默认关闭，逐项可配置） ----
+                case "--kx": kxEnabled = true; break;
+                case "--kx-mode": kxMode = next(args, i++); break;
+                case "--kx-strict": kxStrict = bool(next(args, i++)); break;
+                case "--kx-no-grain": kxNoGrain = true; break;
+                case "--kx-no-authz": kxNoAuthz = true; break;
+                case "--kx-no-leakage": kxNoLeakage = true; break;
                 // ---- ProGuard-style adaptive flags ----
                 case "-keep": case "--keep":
                     keepSpecs.add(next(args, i++)); break;
@@ -285,6 +318,13 @@ public final class ProtectorCli {
                 if (!useDefaultLibPrefixes) cfg.getLibraryClassifier().clearDefaults();
             }
             if (neverFail != null) cfg.setNeverFail(neverFail);
+            // ---- KRYPTON-X 7.0 命令行开关（覆盖配置文件同名键） ----
+            if (kxEnabled != null) cfg.setKryptonXEnabled(kxEnabled);
+            if (kxMode != null) cfg.setKryptonXMode(parseKxMode(kxMode));
+            if (kxStrict != null) cfg.setKryptonXCompatibilityStrict(kxStrict);
+            if (kxNoGrain) cfg.setKryptonXGrain(false);
+            if (kxNoAuthz) cfg.setKryptonXAuthorization(false);
+            if (kxNoLeakage) cfg.setKryptonXLeakage(false);
             if (sedVxLevel > 0) cfg.setSedVx(sedVxLevel);
             if (dontWarn) cfg.setSuppressWarnings(true);
             if (dontNote) cfg.setQuiet(true);
@@ -298,8 +338,33 @@ public final class ProtectorCli {
                     ? Paths.get(".")
                     : Paths.get(out).getParent().resolve("kbox-work");
             new ProtectionPipeline(Paths.get(in), Paths.get(out), cfg, workDir).run();
-        } catch (Exception e) {
-            KBoxLog.error("cli", "Protection failed", e);
+            if (aegAfter) {
+                com.kbox.core.aeg.AegProtector.Options ao =
+                        new com.kbox.core.aeg.AegProtector.Options();
+                ao.launcher = !aegNoLauncher;
+                ao.scripts = !aegNoScripts;
+                ao.embedAgent = !aegNoAgent;
+                ao.jvmTrim = aegJvmTrim;
+                if (aegBundleJvm != null) {
+                    ao.bundleJvm = Paths.get(aegBundleJvm);
+                }
+                if (aegAgentJar != null) {
+                    ao.agentJar = Paths.get(aegAgentJar);
+                }
+                ao.includePrefixes.addAll(aegIncludePrefixes);
+                runAegPostPass(Paths.get(out),
+                        aegSeed != 0L ? aegSeed : System.currentTimeMillis(), ao);
+            }
+        } catch (OutOfMemoryError oom) {
+            // An Error, not an Exception: before this catch the JVM died with a
+            // bare OOM stack trace in the middle of packaging, and the half
+            // written jar stayed under the final name looking like a good build.
+            KBoxLog.error("cli", "Protection ran out of memory — raise -Xmx "
+                    + "(this input needs roughly 7.3 GB live under allMax); "
+                    + "the partial output is discarded", oom);
+            System.exit(3);
+        } catch (Throwable t) {
+            KBoxLog.error("cli", "Protection failed", t);
             System.exit(1);
         }
     }
@@ -315,8 +380,183 @@ public final class ProtectorCli {
         return false;
     }
 
+    private static boolean hasAegFlag(String[] args) {
+        for (String a : args) {
+            if ("--aeg-protect".equals(a) || "--aeg-verify".equals(a)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Aegis 保护的命令行入口（通用 Agent 路线，一套产物覆盖 Java 8–27）。
+     *
+     * <pre>
+     *   --aeg-protect &lt;in.jar&gt;     输入 jar
+     *   --aeg-out     &lt;out.jar&gt;    存根 jar（默认 &lt;in&gt;.aeg 放同目录）
+     *   --aeg-container &lt;x.aeg&gt;    容器输出路径（同时内嵌进输出 jar）
+     *   --aeg-seed    &lt;n&gt;          固定构建种子（默认取当前时间）
+     *   --aeg-agent   &lt;agent.jar&gt;  使用外部 Agent jar（默认取混淆器自身）
+     *   --aeg-no-agent             不内嵌 Agent（只输出存根 + 容器）
+     *   --aeg-no-launcher          不替换 Main-Class（仅用 -javaagent 启动）
+     *   --aeg-no-scripts           不生成 .bat/.sh
+     *   --aeg-bundle-jvm &lt;dir&gt;     附带一份 JRE/JDK 到 &lt;out&gt;-jvm
+     *   --aeg-jvm-trim             附带 JVM 时精简（去掉 jmods/include/demo/man/src.zip）
+     *   --aeg-verify  &lt;x.aeg&gt;      只校验容器（解出每条记录并核对认证）
+     * </pre>
+     */
+    private static int runAeg(String[] args) {
+        String in = null, out = null, aeg = null;
+        boolean verify = false;
+        long seed = 0L;
+        com.kbox.core.aeg.AegProtector.Options opt = new com.kbox.core.aeg.AegProtector.Options();
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if ("--aeg-protect".equals(a) && i + 1 < args.length) {
+                in = args[++i];
+            } else if ("--aeg-out".equals(a) && i + 1 < args.length) {
+                out = args[++i];
+            } else if ("--aeg-container".equals(a) && i + 1 < args.length) {
+                aeg = args[++i];
+            } else if ("--aeg-verify".equals(a) && i + 1 < args.length) {
+                verify = true;
+                aeg = args[++i];
+            } else if ("--aeg-seed".equals(a) && i + 1 < args.length) {
+                try {
+                    seed = Long.parseLong(args[++i]);
+                } catch (NumberFormatException ignore) {
+                }
+            } else if ("--aeg-agent".equals(a) && i + 1 < args.length) {
+                opt.agentJar = java.nio.file.Paths.get(args[++i]);
+            } else if ("--aeg-no-agent".equals(a)) {
+                opt.embedAgent = false;
+            } else if ("--aeg-no-launcher".equals(a)) {
+                opt.launcher = false;
+            } else if ("--aeg-no-scripts".equals(a)) {
+                opt.scripts = false;
+            } else if ("--aeg-bundle-jvm".equals(a) && i + 1 < args.length) {
+                opt.bundleJvm = java.nio.file.Paths.get(args[++i]);
+            } else if ("--aeg-jvm-trim".equals(a)) {
+                opt.jvmTrim = true;
+            } else if ("--aeg-include-prefix".equals(a) && i + 1 < args.length) {
+                opt.includePrefixes.add(args[++i]);
+            }
+        }
+        try {
+            if (verify) {
+                if (aeg == null) {
+                    System.err.println("用法: --aeg-verify <file.aeg>");
+                    return 2;
+                }
+                for (String s : com.kbox.core.aeg.AegProtector.verify(java.nio.file.Paths.get(aeg))) {
+                    System.out.println("  " + s);
+                }
+                return 0;
+            }
+            if (in == null || out == null) {
+                System.err.println("用法: --aeg-protect <in.jar> --aeg-out <out.jar> "
+                        + "[--aeg-container <out.aeg>] [--aeg-seed <n>] "
+                        + "[--aeg-agent <agent.jar>] [--aeg-no-agent] [--aeg-no-launcher] "
+                        + "[--aeg-no-scripts] [--aeg-bundle-jvm <dir>] [--aeg-jvm-trim]");
+                return 2;
+            }
+            java.nio.file.Path inp = java.nio.file.Paths.get(in);
+            java.nio.file.Path outp = java.nio.file.Paths.get(out);
+            java.nio.file.Path aegp = java.nio.file.Paths.get(aeg == null ? out + ".aeg" : aeg);
+            java.util.zip.ZipFile zf = new java.util.zip.ZipFile(inp.toFile());
+            com.kbox.core.aeg.AegPolicy policy;
+            try {
+                policy = com.kbox.core.aeg.AegPolicy.forJar(zf);
+            } finally {
+                zf.close();
+            }
+            long s = seed != 0L ? seed : System.currentTimeMillis();
+            com.kbox.core.aeg.AegProtector.Report r =
+                    com.kbox.core.aeg.AegProtector.protect(inp, outp, aegp, policy, s, opt);
+            System.out.println("aeg: classes=" + r.classesSeen + " shielded=" + r.classesShielded
+                    + " methods=" + r.methodsProtected + " plain=" + r.totalPlainBytes
+                    + " mc=" + r.mcDetected + " buildId=" + r.buildId);
+            System.out.println("aeg: container -> " + aegp);
+            System.out.println("aeg: output -> " + outp
+                    + " agent=" + r.agentEmbedded + "(" + r.agentClassCount + " classes)"
+                    + " launcher=" + r.launcherUsed
+                    + " scripts=" + r.scriptsWritten
+                    + (r.jvmBundle.isEmpty() ? "" : " jvm=" + r.jvmBundle));
+            if (!r.agentEmbedded) {
+                System.out.println("aeg: 未内嵌 Agent：仅适合 AegisVM 定制 JVM 读取容器，"
+                        + "普通 java 启动会因存根抛 NPE");
+                System.out.println("aeg: run:  <AegisVM>/bin/java -Dkbox.aeg.file=" + aegp
+                        + " -jar " + outp);
+            } else if (r.launcherUsed) {
+                System.out.println("aeg: run:  java -jar " + outp);
+                System.out.println("aeg: or:   java -javaagent:" + outp + " -jar " + outp);
+            } else {
+                System.out.println("aeg: run:  java -javaagent:" + outp + " -jar " + outp);
+                System.out.println("aeg: or:   java -Dkbox.aeg.file=" + aegp + " -jar " + outp);
+            }
+            return 0;
+        } catch (Exception e) {
+            System.err.println("aeg failed: " + e);
+            return 1;
+        }
+    }
+
+    /**
+     * 常规混淆后置 AEG：对流水线刚产出的 jar 再走一次 Agent 保护（存根化 +
+     * 内嵌容器/Agent/JVM/脚本），最后原子替换原文件。
+     *
+     * <p>混淆器自身注入的 {@code com/kbox/} 运行时整体豁免——它们可能在 Agent
+     * 安装前就被引导加载器定义。
+     */
+    private static void runAegPostPass(Path outJar, long seed,
+                                       com.kbox.core.aeg.AegProtector.Options opt) throws Exception {
+        Path abs = outJar.toAbsolutePath().normalize();
+        Path tmp = abs.resolveSibling(abs.getFileName().toString() + ".aegtmp");
+        try {
+            java.util.zip.ZipFile zf = new java.util.zip.ZipFile(abs.toFile());
+            com.kbox.core.aeg.AegPolicy policy;
+            try {
+                policy = com.kbox.core.aeg.AegPolicy.forJar(zf);
+            } finally {
+                zf.close();
+            }
+            policy.excludePrefix("com/kbox/");
+            opt.finalOut = abs;
+            com.kbox.core.aeg.AegProtector.Report r = com.kbox.core.aeg.AegProtector.protect(
+                    abs, tmp, java.nio.file.Paths.get(abs + ".aeg"), policy, seed, opt);
+            java.nio.file.Files.move(tmp, abs,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            System.out.println("aeg: shielded=" + r.classesShielded
+                    + " methods=" + r.methodsProtected
+                    + " agent=" + r.agentEmbedded + "(" + r.agentClassCount + " classes)"
+                    + " launcher=" + r.launcherUsed + " scripts=" + r.scriptsWritten
+                    + (r.jvmBundle.isEmpty() ? "" : " jvm=" + r.jvmBundle));
+            System.out.println("aeg: container -> " + abs + ".aeg");
+        } finally {
+            java.nio.file.Files.deleteIfExists(tmp);
+        }
+    }
+
     private static boolean bool(String v) {
         return "true".equalsIgnoreCase(v) || "1".equals(v) || "yes".equalsIgnoreCase(v);
+    }
+
+    /** --kx-mode 取值校验；非法值按 usage error 退出 2（与 --scope 一致）。 */
+    private static String parseKxMode(String v) {
+        try {
+            switch (com.kbox.kx.config.KxConfig.Mode.parse(v)) {
+                case TRADITIONAL: return "traditional";
+                case HYBRID: return "hybrid";
+                case SEMANTIC_PROTECTION:
+                default: return "semantic-protection";
+            }
+        } catch (IllegalArgumentException e) {
+            System.err.println("Invalid --kx-mode value: " + v
+                    + " (expected traditional|semantic-protection|hybrid)");
+            System.exit(2);
+            return "semantic-protection";
+        }
     }
 
     private static String next(String[] args, int i) {
@@ -352,13 +592,15 @@ public final class ProtectorCli {
     }
 
     private static void printHelp() {
-        System.out.println("KBox Obfuscator — Java application protection system");
+        System.out.println("KBox Obfuscator NextGen — JVM application protection and obfuscation");
         System.out.println("Usage: java -jar kbox-protector.jar --input <in.jar> --output <out.jar>");
         System.out.println("                                [--config kbox.conf] [--gui] [--verbose] [--debug-cf]");
         System.out.println("                                [--mc-preset NEOFORGE|FORGE|FABRIC|BUKKIT|MIXIN]");
         System.out.println("                                [--scope ALL|SELECTIVE|EXCLUDE]");
         System.out.println("                                [--include <pattern>] [--exclude <pattern>]");
         System.out.println("                                [ProGuard-style adaptive flags]");
+        System.out.println("                                [--kx] [--kx-mode traditional|semantic-protection|hybrid]");
+        System.out.println("                                [--kx-strict true|false] [--kx-no-grain|--kx-no-authz|--kx-no-leakage]");
         System.out.println("                                [--list-presets]");
         System.out.println();
         System.out.println("  (无参数直接双击/运行 = 打开桌面界面；带参数 = 命令行指令操控)");
@@ -376,6 +618,13 @@ public final class ProtectorCli {
         System.out.println("  --debug-cf              Per-file control-flow debug to stdout (always visible)");
         System.out.println("  --log PATH              Also write every log line to PATH as UTF-8");
         System.out.println("                          (fixes Chinese mojibake in GBK consoles)");
+        System.out.println("  --kx                    Enable KRYPTON-X 7.0 (semantic layer; default off)");
+        System.out.println("  --kx-mode M             KX mode: traditional|semantic-protection|hybrid");
+        System.out.println("                          (default semantic-protection)");
+        System.out.println("  --kx-strict t|f         Reject unsupported KX combinations (default true)");
+        System.out.println("  --kx-no-grain           Disable KX-Grain container emission");
+        System.out.println("  --kx-no-authz           Disable KX authorization context");
+        System.out.println("  --kx-no-leakage         Disable KX leakage model reporting");
         System.out.println();
         System.out.println("  --mc-preset NAME         Apply a Minecraft mod-loader preset:");
         System.out.println("                           NEOFORGE, FORGE, FABRIC, BUKKIT, MIXIN");
@@ -395,6 +644,15 @@ public final class ProtectorCli {
         System.out.println("  --exclude PATTERN        Class pattern to exclude (repeatable).");
         System.out.println("  --list-presets           List available Minecraft mod presets");
         System.out.println("  --shield IN.exe OUT.exe  kboXShield 独立功能线：PE 加壳（stub+VM 镜像+加密节）");
+        System.out.println("  --aeg                    混淆后再走通用 AEG（Java 8–27 Agent 路线）：");
+        System.out.println("                           输出 jar 内嵌 Premain/容器、生成 .bat/.sh、可附带 JVM");
+        System.out.println("  --aeg-bundle-jvm DIR     附带一份 JRE/JDK 到 <out>-jvm（可与 --aeg 组合）");
+        System.out.println("  --aeg-jvm-trim           附带 JVM 时精简（去掉 jmods/include/demo/man/src.zip）");
+        System.out.println("  --aeg-no-launcher        不替换 Main-Class（仅用 -javaagent 启动）");
+        System.out.println("  --aeg-no-scripts         不生成 .bat/.sh");
+        System.out.println("  --aeg-no-agent           不内嵌 Agent（只留存根 + 外部容器）");
+        System.out.println("  --aeg-agent AGENT.jar    使用外部 Agent jar（默认取混淆器自身）");
+        System.out.println("  --aeg-seed N             固定构建种子");
         System.out.println("  --help, -h               Show this help message");
         System.out.println();
         System.out.println("ProGuard-style adaptive flags (for compatibility & fine-grained control):");

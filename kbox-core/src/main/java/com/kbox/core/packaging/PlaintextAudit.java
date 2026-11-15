@@ -29,6 +29,11 @@ import java.util.zip.ZipFile;
  *
  * <p>命中即说明"业务明文仍在产物里"，会在构建日志中以 {@code PLAINTEXT AUDIT}
  * 显著告警。默认开启；{@code plaintextAudit = false} 可关闭。</p>
+ *
+ * <p><b>复杂度。</b>早期实现是"每个条目 × 每个 token 一次 {@code indexOf}"，即
+ * O(条目数 × token 数 × 条目字节数)：一个 3 万类、6.4 万 token、228 MB 类体的
+ * 应用要跑十几万亿次字节比较（实测构建卡在产物写完之后 7 分钟仍未结束）。现在
+ * 改成一次 Aho-Corasick 多模式扫描，O(条目字节数 + 命中数)，同一份产物约 1-2 秒。</p>
  */
 public final class PlaintextAudit {
 
@@ -39,6 +44,9 @@ public final class PlaintextAudit {
             "main", "run", "call", "get", "set", "put", "add", "size", "toString",
             "equals", "hashCode", "valueOf", "values", "length", "close", "read",
             "write", "init", "start", "stop", "apply", "accept", "test", "index"));
+
+    /** Brand identifiers that are engine-side residuals (reported, not leakage). */
+    private static final String[] BRANDS = { "KBox", "KBOX", "kbox" };
 
     private PlaintextAudit() {}
 
@@ -56,14 +64,20 @@ public final class PlaintextAudit {
                 || !Files.isRegularFile(inputJar) || !Files.isRegularFile(outputJar)) {
             return 0;
         }
+        long t0 = System.currentTimeMillis();
         Set<String> tokens = collectTokens(inputJar);
         if (allowedToken != null && !allowedToken.isEmpty()) {
             tokens.remove(allowedToken);
             tokens.remove(allowedToken.replace('.', '/'));
         }
         if (tokens.isEmpty()) return 0;
+        // One automaton for the whole artifact instead of one indexOf scan per
+        // (entry, token) pair. Built once; every entry is then scanned in a
+        // single left-to-right pass.
+        Matcher ac = new Matcher(tokens);
         int hits = 0;
         int brand = 0;
+        int entries = 0;
         List<String> samples = new ArrayList<>();
         try (ZipFile out = new ZipFile(outputJar.toFile())) {
             Enumeration<? extends ZipEntry> en = out.entries();
@@ -84,26 +98,29 @@ public final class PlaintextAudit {
                 boolean isClass = data.length > 4 && data[0] == (byte) 0xCA
                         && data[1] == (byte) 0xFE && data[2] == (byte) 0xBA && data[3] == (byte) 0xBE;
                 if (isClassEntry && !isClass) continue; // ciphertext / decoy
+                entries++;
                 String hay = new String(data, StandardCharsets.ISO_8859_1);
-                brand += countBrand(hay);
                 // Engine-owned classes (including synthetic guards) are not
                 // application plaintext; their own literals may coincidentally
                 // match an app token.
-                if (name.startsWith("com/kbox/")) continue;
-                for (String t : tokens) {
-                    if (leaked(hay, t)) {
-                        hits++;
-                        if (samples.size() < 12) samples.add(t + " @ " + name);
-                    }
-                }
+                boolean engineOwned = name.startsWith("com/kbox/");
+                int[] r = ac.scan(hay, name, engineOwned, samples);
+                hits += r[0];
+                brand += r[1];
             }
         } catch (IOException ex) {
             KBoxLog.debug(TAG, "audit skipped: " + ex.getMessage());
             return 0;
         }
+        long ms = System.currentTimeMillis() - t0;
+        if (KBoxLog.isDebug()) {
+            KBoxLog.debug(TAG, "scan: tokens=" + tokens.size() + " nodes=" + ac.nodes
+                    + " entries=" + entries + " time=" + ms + "ms");
+        }
         if (hits == 0) {
             KBoxLog.info(TAG, "PLAINTEXT AUDIT: application tokens clean ("
-                    + tokens.size() + " scanned, 0 hits); engine brand occurrences=" + brand);
+                    + tokens.size() + " scanned, " + entries + " entries, "
+                    + ms + "ms, 0 hits); engine brand occurrences=" + brand);
         } else {
             KBoxLog.warn(TAG, "PLAINTEXT AUDIT: " + hits + " application hit(s) — plaintext "
                     + "still present: " + samples);
@@ -111,35 +128,197 @@ public final class PlaintextAudit {
         return hits;
     }
 
-    /** Brand identifiers that are engine-side residuals (reported, not counted as
-     *  application leakage). */
-    private static int countBrand(String hay) {
-        int n = 0;
-        n += countOf(hay, "KBox");
-        n += countOf(hay, "KBOX");
-        n += countOf(hay, "kbox");
-        return n;
-    }
+    // ---------------------------------------------------------------------
+    // Aho-Corasick multi-pattern matcher (sparse transitions).
+    // ---------------------------------------------------------------------
 
     /**
-     * True when {@code token} occurs as application plaintext. An occurrence that
-     * is merely a substring of an ENGINE class reference (e.g. the app literal
-     * {@code "KBox"} inside {@code com/kbox/runtime/KBoxDedeobfGuard}) is not an
-     * application leak: the engine's own class names are allowed to stay.
+     * Sparse-edge Aho-Corasick automaton over the token set plus the three
+     * brand counters. Sparse edges (child/sibling lists) keep the node tables
+     * at a few tens of MB instead of a dense 65536-wide goto table.
      */
-    private static boolean leaked(String hay, String token) {
-        int i = 0;
-        while ((i = hay.indexOf(token, i)) >= 0) {
-            int s = i, e = i + token.length();
+    private static final class Matcher {
+        final String[] pat;      // pattern id -> text
+        final boolean[] brand;   // pattern id -> brand counter (not a leak)
+        final int[] patLen;
+        final int[] head;        // node -> first edge, -1 if none
+        final char[] ech;        // edge char
+        final int[] eto;         // edge target node
+        final int[] enext;       // edge sibling link
+        final int[] fail;        // failure link
+        final int[] out;         // nearest terminal in the fail chain, -1 if none
+        final int[] term;        // node -> pattern id, -1 if none
+        /**
+         * Dense transition table for the root only. The root is hit for nearly
+         * every unmatched byte, and its out-degree equals the number of distinct
+         * first characters across all tokens (hundreds, including CJK literals);
+         * a sibling-list scan there would dominate the whole pass.
+         */
+        final int[] rootNext = new int[65536];
+        int nodes;
+        int edges;
+
+        /** Per-hay marker so one entry never counts the same token twice. */
+        private final int[] stamp;
+        private int curStamp;
+
+        Matcher(Set<String> tokens) {
+            List<String> ps = new ArrayList<>(tokens.size() + BRANDS.length);
+            List<Boolean> bs = new ArrayList<>(tokens.size() + BRANDS.length);
+            for (String b : BRANDS) { ps.add(b); bs.add(Boolean.TRUE); }
+            for (String t : tokens) { ps.add(t); bs.add(Boolean.FALSE); }
+            pat = ps.toArray(new String[0]);
+            patLen = new int[pat.length];
+            brand = new boolean[pat.length];
+            long chars = 0;
+            for (int i = 0; i < pat.length; i++) {
+                patLen[i] = pat[i].length();
+                brand[i] = bs.get(i).booleanValue();
+                chars += patLen[i];
+            }
+            // Upper bound: one node per pattern character.
+            int cap = (int) Math.min(Integer.MAX_VALUE - 8, chars + 1);
+            head = new int[cap];
+            fail = new int[cap];
+            out = new int[cap];
+            term = new int[cap];
+            ech = new char[cap];
+            eto = new int[cap];
+            enext = new int[cap];
+            stamp = new int[pat.length];
+            nodes = 1;
+            head[0] = -1;
+            term[0] = -1;
+            out[0] = -1;
+            java.util.Arrays.fill(rootNext, -1);
+            for (int i = 0; i < pat.length; i++) insert(pat[i], i);
+            buildFail();
+        }
+
+        private int addNode() {
+            int n = nodes++;
+            head[n] = -1;
+            term[n] = -1;
+            out[n] = -1;
+            fail[n] = 0;
+            return n;
+        }
+
+        private int childOf(int node, char c) {
+            if (node == 0) return rootNext[c];
+            for (int e = head[node]; e != -1; e = enext[e]) {
+                if (ech[e] == c) return eto[e];
+            }
+            return -1;
+        }
+
+        private void addEdge(int from, char c, int to) {
+            int e = edges++;
+            ech[e] = c;
+            eto[e] = to;
+            enext[e] = head[from];
+            head[from] = e;
+            if (from == 0) rootNext[c] = to;
+        }
+
+        private void insert(String p, int pid) {
+            int v = 0;
+            for (int i = 0; i < p.length(); i++) {
+                char c = p.charAt(i);
+                int n = childOf(v, c);
+                if (n < 0) {
+                    n = addNode();
+                    addEdge(v, c, n);
+                }
+                v = n;
+            }
+            if (term[v] < 0) term[v] = pid;   // brand ids are inserted first
+        }
+
+        private void buildFail() {
+            int[] queue = new int[nodes];
+            int qh = 0, qt = 0;
+            for (int e = head[0]; e != -1; e = enext[e]) {
+                int c = eto[e];
+                fail[c] = 0;
+                out[c] = -1;
+                queue[qt++] = c;
+            }
+            while (qh < qt) {
+                int v = queue[qh++];
+                for (int e = head[v]; e != -1; e = enext[e]) {
+                    char c = ech[e];
+                    int u = eto[e];
+                    int f = fail[v];
+                    while (f != 0 && childOf(f, c) < 0) f = fail[f];
+                    int g = childOf(f, c);
+                    fail[u] = (g >= 0 && g != u) ? g : 0;
+                    out[u] = (term[fail[u]] >= 0) ? fail[u] : out[fail[u]];
+                    queue[qt++] = u;
+                }
+            }
+        }
+
+        /**
+         * Single pass over {@code hay}. Returns {@code {leakedTokensInThisEntry,
+         * brandOccurrences}}.
+         */
+        int[] scan(String hay, String entryName, boolean engineOwned, List<String> samples) {
+            if (++curStamp == Integer.MAX_VALUE) {
+                java.util.Arrays.fill(stamp, 0);
+                curStamp = 1;
+            }
+            int hits = 0, brandHits = 0;
+            int v = 0;
+            final int n = hay.length();
+            for (int i = 0; i < n; i++) {
+                char c = hay.charAt(i);
+                while (v != 0 && childOf(v, c) < 0) v = fail[v];
+                int nxt = childOf(v, c);
+                v = nxt >= 0 ? nxt : 0;
+                int t = term[v] >= 0 ? v : out[v];
+                while (t >= 0) {
+                    int pid = term[t];
+                    if (pid < 0) { t = out[t]; continue; }
+                    if (brand[pid]) {
+                        brandHits++;
+                    } else if (!engineOwned && stamp[pid] != curStamp
+                            && leaks(hay, i - patLen[pid] + 1, i + 1)) {
+                        stamp[pid] = curStamp;
+                        hits++;
+                        if (samples.size() < 12) samples.add(pat[pid] + " @ " + entryName);
+                    }
+                    t = out[t];
+                }
+            }
+            return new int[] { hits, brandHits };
+        }
+
+        /**
+         * True when the occurrence at {@code [start, end)} is application
+         * plaintext. An occurrence that is merely a substring of an ENGINE
+         * class reference (e.g. the app literal {@code "KBox"} inside
+         * {@code com/kbox/runtime/KBoxDedeobfGuard}) is not an application
+         * leak: the engine's own class names are allowed to stay.
+         */
+        private static boolean leaks(String hay, int start, int end) {
+            int s = start, e = end;
             while (s > 0 && isIdentChar(hay.charAt(s - 1))) s--;
             while (e < hay.length() && isIdentChar(hay.charAt(e))) e++;
-            String ident = hay.substring(s, e);
-            boolean engineRef = ident.indexOf('/') >= 0
-                    && (ident.startsWith("com/kbox/") || ident.startsWith("com.kbox."));
-            if (!engineRef) return true;
-            i += token.length();
+            boolean engineRef;
+            if (hay.startsWith("com/kbox/", s)) {
+                engineRef = true;
+            } else if (hay.startsWith("com.kbox.", s)) {
+                // The original rule also required a '/' inside the identifier.
+                engineRef = false;
+                for (int k = s; k < e; k++) {
+                    if (hay.charAt(k) == '/') { engineRef = true; break; }
+                }
+            } else {
+                engineRef = false;
+            }
+            return !engineRef;
         }
-        return false;
     }
 
     private static boolean isIdentChar(char c) {
@@ -147,11 +326,9 @@ public final class PlaintextAudit {
                 || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '/' || c == '.';
     }
 
-    private static int countOf(String hay, String needle) {
-        int n = 0, i = 0;
-        while ((i = hay.indexOf(needle, i)) >= 0) { n++; i += needle.length(); }
-        return n;
-    }
+    // ---------------------------------------------------------------------
+    // Token collection
+    // ---------------------------------------------------------------------
 
     /** Sensitive tokens extracted from the ORIGINAL input classes. */
     private static Set<String> collectTokens(Path inputJar) {

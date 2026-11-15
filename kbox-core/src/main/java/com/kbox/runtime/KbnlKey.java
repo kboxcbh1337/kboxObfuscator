@@ -194,7 +194,7 @@ public final class KbnlKey {
         synchronized (_cs) {
             byte[] s = _cs.get(domainTag);
             if (s != null) return s;
-            byte[] root = HardwareKeyRing.fingerprint();   // deterministic, subprocess-free, per-host
+            byte[] root = HardwareKeyRing.fingerprint();   // deterministic, subprocess-free, per-product
             byte[] tok  = externalToken();                 // opt-in second factor (may be null)
             // The tag is the per-build random value found in the KBNL header; the
             // tag domain avoids clashing with the legacy v3 "domain/<0..3>" layout.

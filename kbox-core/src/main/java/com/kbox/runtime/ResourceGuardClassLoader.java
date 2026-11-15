@@ -255,7 +255,7 @@ public final class ResourceGuardClassLoader extends ClassLoader {
                 // The class is listed as encrypted but the .class resource
                 // could not be found. Throw CNFE immediately — do NOT fall
                 // through to parent delegation, because the parent would
-                // receive encrypted bytes (KBCE magic) and the JVM would
+                // receive ciphertext with the masked class header and the JVM would
                 // throw an unhelpful ClassFormatError.
                 throw new ClassNotFoundException(
                         "KBox encrypted class not found in jar: " + name);
@@ -383,7 +383,7 @@ public final class ResourceGuardClassLoader extends ClassLoader {
         return decryptClass(raw);
     }
 
-    /** Decrypts a class body encrypted with the masked KBCE magic scheme. */
+    /** Decrypts a class body identified by the four-byte masked header. */
     private byte[] decryptClass(byte[] blob) throws Exception {
         if (blob == null || blob.length < 16) return blob;
         // Check masked magic (NOT ASCII "KBCE"): 0x62 0x39 0xE2 0x86
@@ -499,17 +499,17 @@ public final class ResourceGuardClassLoader extends ClassLoader {
     private byte[] resolve(String name) {
         if (name == null) return null;
         if (cache.containsKey(name)) {
-            return cache.get(name);  // may be null if previously missing
+            return cache.get(name);
         }
         Entry e = map.get(name);
         if (e == null) {
-            cache.put(name, null);
+            // 不缓存 null：cache 是 ConcurrentHashMap，put(name, null) 直接抛 NPE，
+            // 会让调用方的 getResourceAsStream 以 NPE 结束（实测 -jar 启动路径首回退）。
             return null;
         }
         try {
             InputStream in = delegate.getResourceAsStream(e.newPath);
             if (in == null) {
-                cache.put(name, null);
                 return null;
             }
             byte[] raw = readAll(in);

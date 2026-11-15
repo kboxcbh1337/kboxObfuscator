@@ -3,7 +3,7 @@ package com.kbox.core.vmp;
 /**
  * Compact virtual opcode set used by the KBox VMP interpreter. Each opcode is
  * a single {@code byte}; operands (ints, indices) are stored inline in the
- * instruction stream as little-endian fixed-width fields so the dispatcher can
+ * instruction stream as big-endian fixed-width fields so the dispatcher can
  * {@code fetch()} them without indirection.
  *
  * <p>The set is intentionally small but sufficient to express any JVM method
@@ -189,6 +189,23 @@ public final class VmpOp {
 
     /** End of method (defensive; control should reach a *RETURN). */
     public static final byte END          = (byte) 0xFF;
+
+    /** Shared wire-format schema. Unknown opcodes return -1, never a guessed size. */
+    public static int operandBytes(int op) {
+        if ((op >= 0x10 && op <= 0x14) || (op >= 0x18 && op <= 0x1C)) return 2;
+        if (op == 0x02 || op == 0x04 || op == 0x06 || op == 0x07
+                || (op >= 0x30 && op <= 0x3F) || op == 0xC9
+                || (op >= 0x50 && op <= 0x53) || (op >= 0x60 && op <= 0x63)
+                || (op >= 0x70 && op <= 0x72) || op == 0x78 || op == 0x79) return 4;
+        if (op == 0x03 || op == 0x05 || op == 0xF0) return 8;
+        if (op == 0x2C) return 6;
+        if (op == 0x01 || (op >= 0x20 && op <= 0x2B)
+                || (op >= 0x2D && op <= 0x2F) || (op >= 0x40 && op <= 0x45)
+                || (op >= 0x73 && op <= 0x77) || (op >= 0x7A && op <= 0x88)
+                || (op >= 0x90 && op <= 0x95) || (op >= 0xA0 && op <= 0xCD)
+                || op == 0xFF) return 0;
+        return -1;
+    }
 
     public static String name(int op) {
         switch (op) {

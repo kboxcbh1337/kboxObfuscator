@@ -1,5 +1,6 @@
 package com.kbox.runtime;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 
@@ -124,7 +125,7 @@ public final class ResourceGuardLauncher {
         // defined by the guard loader — the same binary type then existed twice
         // and any cross-loader type sharing threw
         //   LinkageError: loader constraint violation
-        // (and, for encrypted dependencies, the parent read raw KBCE ciphertext:
+        // (and, for encrypted dependencies, the parent read raw masked-header ciphertext:
         //   ClassFormatError: Incompatible magic value 1647960710).
         // The guard loader now defines JNIC classes itself and binds their native
         // methods via RegisterNatives, so no pre-load (and no swallowing of the
@@ -324,7 +325,7 @@ public final class ResourceGuardLauncher {
      *  falls back to treating the value as plaintext so a mismatched key can never
      *  hard-block launch. */
     private static String readOriginalMainClass(ClassLoader loader) {
-        try (InputStream in = loader.getResourceAsStream("META-INF/MANIFEST.MF")) {
+        try (InputStream in = openManifest(loader)) {
             if (in == null) return null;
             byte[] data = readAll(in);
             String text = new String(data, java.nio.charset.StandardCharsets.UTF_8);
@@ -353,8 +354,102 @@ public final class ResourceGuardLauncher {
                 }
             }
             return value;
-        } catch (Exception ignore) {}
+        } catch (Exception ignore) {
+        }
         return null;
+    }
+
+    /**
+     * 打开 META-INF/MANIFEST.MF：按传入 loader → 自身 jar 资源 → 系统 loader
+     * 依次回退。AEG 引导器/AegClassLoader 之下，传入 loader 的资源视图可能只覆盖
+     * 类字节（getResourceAsStream 返回 null），旧实现因此报
+     * "No Original-Main-Class in manifest" 并 exit(2)。
+     */
+    private static InputStream openManifest(ClassLoader loader) {
+        // 每个来源单独吞异常：守卫类加载器在映射未就绪时可能直接抛异常，
+        // 旧实现会让后续回退全部失效。
+        boolean diag = System.getProperty("kbox.diag") != null;
+        if (loader != null) {
+            try {
+                InputStream in = loader.getResourceAsStream("META-INF/MANIFEST.MF");
+                if (in != null) return in;
+            } catch (Throwable ignore) {
+            }
+        }
+        try {
+            InputStream in = ResourceGuardLauncher.class
+                    .getResourceAsStream("/META-INF/MANIFEST.MF");
+            if (in != null) return in;
+        } catch (Throwable ignore) {
+        }
+        try {
+            ClassLoader sys = ClassLoader.getSystemClassLoader();
+            if (sys != null) {
+                InputStream in = sys.getResourceAsStream("META-INF/MANIFEST.MF");
+                if (in != null) return in;
+            }
+        } catch (Throwable ignore) {
+        }
+        // 4. 不依赖任何类加载器：直接定位运行时 jar 文件读取清单。
+        //    AEG / 守卫 loader 的资源视图可能不含 META-INF 条目（实测首个回退在
+        //    -jar 启动下抛 NPE），但 jar 文件本身一定可读。
+        try {
+            java.security.CodeSource cs =
+                    ResourceGuardLauncher.class.getProtectionDomain().getCodeSource();
+            if (cs != null && cs.getLocation() != null) {
+                java.io.File f = new java.io.File(cs.getLocation().toURI());
+                InputStream in = readManifestFromJar(f);
+                if (in != null) return in;
+            }
+        } catch (Throwable ignore) {
+        }
+        // 5. 最后兜底：扫描 java.class.path 中第一个含本清单属性的 jar。
+        try {
+            String cp = System.getProperty("java.class.path", "");
+            for (String part : cp.split(java.io.File.pathSeparator)) {
+                if (part == null || part.trim().isEmpty()) continue;
+                java.io.File f = new java.io.File(part.trim());
+                if (!f.isFile() || !f.getName().toLowerCase().endsWith(".jar")) continue;
+                InputStream in = readManifestFromJar(f);
+                if (in != null) return in;
+            }
+        } catch (Throwable ignore) {
+        }
+        if (diag) {
+            System.err.println("[KBox-diag] all manifest sources unavailable");
+        }
+        return null;
+    }
+
+    /**
+     * 直接从 jar 文件读 META-INF/MANIFEST.MF 并整体缓存为内存流。
+     * 只在清单同时含 Original-Main-Class 时返回（避免误取依赖 jar 的清单）。
+     */
+    private static InputStream readManifestFromJar(java.io.File jarFile) throws IOException {
+        if (jarFile == null || !jarFile.isFile()) return null;
+        java.util.jar.JarFile jf = null;
+        try {
+            jf = new java.util.jar.JarFile(jarFile);
+            java.util.zip.ZipEntry ze = jf.getEntry("META-INF/MANIFEST.MF");
+            if (ze == null) return null;
+            InputStream raw = jf.getInputStream(ze);
+            byte[] body;
+            try {
+                body = readAll(raw);
+            } finally {
+                raw.close();
+            }
+            String text = new String(body, java.nio.charset.StandardCharsets.UTF_8);
+            if (!text.contains(ORIGINAL_MAIN_CLASS_ATTR + ":")) return null;
+            return new java.io.ByteArrayInputStream(body);
+        } finally {
+            if (jf != null) {
+                try {
+                    jf.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
     }
 
     /** Mirrors {@code Packager.entryNameCodec}: symmetric XOR keystream (see its javadoc). */

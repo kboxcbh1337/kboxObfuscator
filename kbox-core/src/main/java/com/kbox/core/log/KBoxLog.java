@@ -38,11 +38,24 @@ public final class KBoxLog {
     private static volatile ProgressListener listener;
     /** Optional UTF-8 file tap: every log line is also written here. */
     private static volatile PrintStream fileOut;
+    /** Lines written since the last flush. Batching avoids one syscall per line. */
+    private static int pending;
 
     private KBoxLog() {}
 
+    static {
+        // Batching (see log()) means the final lines of a run — including the
+        // "Wrote N classes" / completion summary — can still be sitting in the
+        // buffer when the JVM exits. Flush on shutdown so they are never lost.
+        Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+            @Override public void run() { flush(); }
+        }, "kbox-log-flush"));
+    }
+
     public static void setLevel(int l) { level = l; }
     public static void setOut(PrintStream s) { out = s; }
+    /** True when DEBUG lines are actually emitted (callers can skip formatting). */
+    public static boolean isDebug() { return level <= LEVEL_DEBUG; }
 
     /**
      * Taps every log line into a UTF-8 file in addition to the console. This
@@ -62,7 +75,7 @@ public final class KBoxLog {
                     java.nio.file.StandardOpenOption.APPEND, java.nio.file.StandardOpenOption.WRITE);
             // PrintStream(OutputStream, boolean, Charset) is Java 10+; use the
             // Java 1.1 String-encoding overload (same UTF-8 encoding).
-            fileOut = new PrintStream(fos, true, StandardCharsets.UTF_8.name());
+            fileOut = new PrintStream(fos, false, StandardCharsets.UTF_8.name());
             return fileOut;
         } catch (IOException e) {
             System.err.println("[KBoxLog] cannot open UTF-8 log file " + file + ": " + e.getMessage());
@@ -100,16 +113,21 @@ public final class KBoxLog {
         if (listener != null) listener.onComplete(summary);
     }
 
-    private static void log(String tag, String lvl, String msg) {
+    private static synchronized void log(String tag, String lvl, String msg) {
         String line = "[" + TS.format(new Date()) + "] [" + lvl + "] " + tag + " - " + msg;
-        if (out != null) {
-            out.println(line);
-            out.flush();  // Ensure output is visible immediately (not buffered).
-        }
-        if (fileOut != null) {
-            fileOut.println(line);
-            fileOut.flush();
-        }
+        if (out != null) out.println(line);
+        if (fileOut != null) fileOut.println(line);
+        // Batched flush: DEBUG-enabled runs emit tens of thousands of lines and a
+        // per-line flush turns logging into the dominant syscall cost. WARN/ERROR
+        // still flush immediately so failures are never lost on an abort.
+        boolean urgent = "WARN ".equals(lvl) || "ERROR".equals(lvl);
+        if (urgent || (++pending & 31) == 0) flush();
+    }
+
+    private static synchronized void flush() {
+        if (out != null) out.flush();
+        if (fileOut != null) fileOut.flush();
+        pending = 0;
     }
 
     public static void debug(String tag, String msg) {

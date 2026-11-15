@@ -207,7 +207,7 @@ public final class VmpMethodInjector {
     static class EncryptedProgram {
         final byte[] code;
         final Object[] cpRaw;
-        final byte[] wrappedK;   // K wrapped (AES-GCM) under the hardware master — NEVER bare
+        final byte[] wrappedK;   // K wrapped (AES-GCM) under the product master — NEVER bare
         final int maxLocals;
         final int maxStack;
         final int argCount;
@@ -304,7 +304,8 @@ public final class VmpMethodInjector {
                 encCp[phys] = r.cpRaw[i];
             }
         }
-        // Wrap K under the hardware-bound master so it is unusable off-device.
+        // Wrap K under the per-build product master. This hides the key from a
+        // constant-pool scan; it does not provide hardware binding.
         byte[] wrappedK = com.kbox.runtime.HardwareKeyRing.aesGcmEncrypt(
                 com.kbox.runtime.HardwareKeyRing.vmpMaster(), K);
         if (wrappedK == null) {
@@ -315,7 +316,8 @@ public final class VmpMethodInjector {
         return new EncryptedProgram(encCode, encCp, wrappedK, r.maxLocals, r.maxStack, r.argCount, r.retSort, r.exceptions);
     }
 
-    public void rewrite(ClassNode cn, Map<String, VmpTranslator.Result> perMethod) {
+    public java.util.Set<String> rewrite(ClassNode cn, Map<String, VmpTranslator.Result> perMethod) {
+        java.util.Set<String> injected = new java.util.HashSet<>();
         // Interfaces cannot host the mutable `$vmp_*` state this pass injects:
         // every interface field MUST be `public static final`, and the JVM rejects
         // anything else while parsing the class:
@@ -326,7 +328,7 @@ public final class VmpMethodInjector {
         // leave those methods as ordinary Java and drop them from the VMP plan.
         if ((cn.access & (Opcodes.ACC_INTERFACE | 0x2000 /* ACC_ANNOTATION */)) != 0) {
             perMethod.keySet().removeIf(k -> k.startsWith(cn.name + "#"));
-            return;
+            return injected;
         }
         @SuppressWarnings("unchecked")
         java.util.List<MethodNode> snapshot = new java.util.ArrayList<>(cn.methods);
@@ -345,6 +347,7 @@ public final class VmpMethodInjector {
                 // Encrypt the VMP program before storing in class fields.
                 EncryptedProgram ep = encrypt(r, bfLevel, bfBuildSalt, key);
                 inject(cn, mn, ep, idx);
+                injected.add(key);
                 idx++;
             } catch (Exception e) {
                 KBoxLog.warn(TAG, "VMP inject failed for " + key + ": " + e.getMessage()
@@ -352,6 +355,7 @@ public final class VmpMethodInjector {
                 perMethod.remove(key);
             }
         }
+        return injected;
     }
 
     private void inject(ClassNode cn, MethodNode mn, EncryptedProgram ep, int idx) throws IOException {
@@ -362,7 +366,7 @@ public final class VmpMethodInjector {
         cn.fields.add(field(cn, fieldName, "[B", true));
         cn.fields.add(field(cn, cpFieldName, "[Ljava/lang/Object;", true));
         cn.fields.add(field(cn, methodFieldName, "L" + INTERPRETER_METHOD + ";", true));
-        // Store the WRAPPED key (K under AES-GCM hardware master) — never the bare key.
+        // Store the WRAPPED key (K under AES-GCM product master), never the bare key.
         cn.fields.add(field(cn, keyFieldName, "[B", true));
 
         // Add initialization code to <clinit>. The VmpMethod construction is

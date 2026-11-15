@@ -27,7 +27,7 @@ public final class Mapping {
     private int fieldSeq = 0;
 
     /** 新名生成风格。 */
-    public enum NameStyle { ASCII, KEYWORDS, DICTIONARY }
+    public enum NameStyle { ASCII, KEYWORDS, DICTIONARY, MIXED, CAMEL }
 
     private NameStyle style = NameStyle.ASCII;
     /** 客户词典（DICTIONARY 风格时按序取词，用尽后回退 ASCII）。 */
@@ -163,6 +163,26 @@ public final class Mapping {
                 v /= kw;
             } while (v > 0);
             return sb.toString();
+        }
+        if (style == NameStyle.MIXED || style == NameStyle.CAMEL) {
+            // 自然标识符风格：先按 base-26 编码序号（唯一），再按模式整形。
+            // MIXED -> "Ili1" 式（大小写混排 + 数字后缀）；CAMEL -> "Abc" 式（首字母大写）。
+            int v = n;
+            StringBuilder sb = new StringBuilder();
+            do {
+                sb.append((char) ('a' + (v % 26)));
+                v /= 26;
+            } while (v > 0);
+            StringBuilder out = new StringBuilder(sb.length() + 1);
+            for (int i = 0; i < sb.length(); i++) {
+                char c = sb.charAt(i);
+                boolean upper = style == NameStyle.CAMEL
+                        ? i == sb.length() - 1
+                        : ((n >>> (i % 16)) & 1) == 1;
+                out.append(upper ? Character.toUpperCase(c) : c);
+            }
+            if (style == NameStyle.MIXED) out.append((char) ('0' + (n % 10)));
+            return out.toString();
         }
         int base = 26;
         int v = n;

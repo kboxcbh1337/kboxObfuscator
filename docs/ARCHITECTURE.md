@@ -45,18 +45,21 @@
 ## 3. 密钥与字符串
 
 ```
-key = SHA-256(hardwareFingerprint || buildSeed || domainTag || salt)
+key = KDF(perBuildSeed, domainTag, salt [, externalToken or license material])
 ```
 
 - 域分离：每个用途（字符串 / 类 / VMP / JNIC / OTP）独立 tag。
-- 构建期随机 32B `seed.bin` 写入 `META-INF/kbox/`，保证 build ↔ run 一致。
+- 构建期随机 32B `seed.bin` 写入 `META-INF/kbox/`，保证 build ↔ run 一致；该种子随产物分发，不是设备指纹或产物之外的秘密根。
 - 字符串为 AES-256-CTR：`IV(16) || ciphertext`，密钥表经 KBNL 盲化，解密后擦除中间 `byte[]`。
 - 所有格式魔数（KBNL/KBF2/KBFT…）在产物中以 XOR 遮蔽或分片形式存在。
 
 ## 4. 虚拟化
 
-**VMP**：方法体 → 自定义栈式字节码 → `VmpInterpreter`。常量池按方法独立编码，
-每次执行前按 key 解密；类解析使用声明类的 loader（与 JVM 语义一致）。
+**VMP**：支持的方法体 → 固定的自定义栈式字节码 → `VmpInterpreter`。每个方法使用独立随机密钥；opcode、微操作 handler 槽位和常量槽位映射由该密钥派生，指令流与字符串常量随后加密。运行时方法对象据相同密钥重建映射并分派。
+
+需要区分映射多样性与解释器异构性：方法间的密文和映射可不同，但目前所有 VMP 方法共享同一个 `VmpInterpreter` 分派循环和 `OP_HANDLER` 语义表；方法不会得到独立解释器代码或独立控制流结构。见 [VMP 评估报告](reports/VMP-EVALUATION-NextGen20261115.md)。
+
+静态分析者可检查 `VmpTranslator` 的固定 `VmpOp` 集合、运行时共享 handler 和密钥恢复路径。测试中实现的自动 lifting 证明仅覆盖整数算术、局部变量和循环分支子集；通用 lifting、全指令集语义恢复与完整应用恢复率尚未验证。类解析使用声明类的 loader（与 JVM 语义一致）。
 
 **BFVM**：方法体 → Brainfuck 方言。`VmCore` 解释执行，支持对象/数组/异常/反射。
 

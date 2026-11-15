@@ -6,10 +6,10 @@
 
     <groupId>com.kbox</groupId>
     <artifactId>kbox-obfuscator</artifactId>
-    <version>3.0.4</version>
+    <version>3.0.6</version>
     <packaging>pom</packaging>
-    <name>KBox Obfuscator</name>
-    <description>Java application protection system</description>
+    <name>KBox Obfuscator NextGen</name>
+    <description>JVM application protection and obfuscation toolkit</description>
 
     <modules>
         <module>kbox-core</module>

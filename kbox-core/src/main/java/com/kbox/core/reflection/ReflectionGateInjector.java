@@ -42,10 +42,16 @@ import java.util.concurrent.ThreadLocalRandom;
  * so reflection-driven discovery / loading of non-kept classes is intercepted.
  * Only hashes are embedded — no plaintext class name leaks from the gate.
  *
- * <p>Fail-closed by design: to {@code forName} a class legitimately it must be
- * in the graph (it ships it) or in the keep-set (ReflectionScanner seeded it),
- * both of which seed the allowlist; JDK/boot classes always pass. Opt-in via
- * config ({@code reflectionGate = true}).
+ * <p>Fail-closed <b>within</b> the protected namespaces only: a name passes if its
+ * hash is in the allowlist (GRAPH class or keep-set), starts with a JDK/boot
+ * prefix, or lies outside every "owned" namespace — the two-segment package roots
+ * (<code>a/b</code>) of the input graph. The last rule exists because a real
+ * application reflects on classes it does not ship (CtrlClient 1.8.9 calls
+ * {@code Class.forName("net.minecraftforge.common.MinecraftForge")} from
+ * {@code ClassUtils.hasClass}); denying those is not a security boundary, it just
+ * crashes the host. Names <i>inside</i> an owned namespace that are not in the
+ * graph are the ones worth denying (they are dropped/renamed targets).
+ * Opt-in via config ({@code reflectionGate = true}).
  */
 public final class ReflectionGateInjector {
 
@@ -87,18 +93,42 @@ public final class ReflectionGateInjector {
         for (MemberRef m : graph.getKeepSet()) {
             if (m.isClassRef()) allow.add(fnv(m.owner));
         }
+        Set<String> namespaces = ownedNamespaces(graph.getClasses().keySet());
 
-        buildHolder(holder, allow);
+        buildHolder(holder, allow, namespaces);
         inject(holder);
         KBoxLog.info(TAG, "Reflection gate active: " + allow.size()
-                + " allowed hashes, holder=" + holder);
+                + " allowed hashes, " + namespaces.size()
+                + " owned namespace(s), holder=" + holder);
+    }
+
+    /**
+     * Two-segment package roots ({@code a/b}) of the protected input, i.e. the
+     * only name space the gate enforces. Classes in the default package are added
+     * as their own exact name. Anything outside these roots belongs to the host
+     * (JDK, Forge, another mod) and must never be denied.
+     */
+    static Set<String> ownedNamespaces(Set<String> classNames) {
+        Set<String> ns = new LinkedHashSet<>();
+        for (String cn : classNames) {
+            int i = cn.indexOf('/');
+            if (i < 0) {
+                if (!cn.isEmpty()) ns.add(cn);
+                continue;
+            }
+            int j = cn.indexOf('/', i + 1);
+            // Package prefixes carry a trailing slash so that {@code net/minecraft}
+            // does not swallow {@code net/minecraftforge/...}.
+            ns.add((j < 0 ? cn.substring(0, i) : cn.substring(0, j)) + "/");
+        }
+        return ns;
     }
 
     // ------------------------------------------------------------------
     //  Synthetic holder:  int[] _allow  +  String checkForName(String)
     // ------------------------------------------------------------------
 
-    private void buildHolder(String holder, Set<Integer> allow) {
+    private void buildHolder(String holder, Set<Integer> allow, Set<String> namespaces) {
         if (graph.getClasses().containsKey(holder)) return;
         ClassNode cn = new ClassNode();
         cn.version = Opcodes.V1_8;
@@ -117,6 +147,10 @@ public final class ReflectionGateInjector {
 
         cn.fields.add(new FieldNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
                 "_allow", "[I", null, null));
+        // Namespaces the gate enforces (slash form). Names outside them are host
+        // classes and pass through untouched.
+        cn.fields.add(new FieldNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
+                "_ns", "[Ljava/lang/String;", null, null));
 
         // <clinit>: allocate _allow, then fill it from size-bounded helpers.
         //
@@ -139,8 +173,21 @@ public final class ReflectionGateInjector {
             cl.add(new MethodInsnNode(Opcodes.INVOKESTATIC, holder,
                     fillerName(base / FILL_CHUNK), "([I)V", false));
         }
+        // _ns: the enforced namespaces. Count is bounded by the number of
+        // two-segment package roots, so a plain array literal stays far under
+        // the 64 KiB method limit.
+        List<String> nss = new java.util.ArrayList<>(namespaces);
+        pushInt(cl, nss.size());
+        cl.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
+        cl.add(new FieldInsnNode(Opcodes.PUTSTATIC, holder, "_ns", "[Ljava/lang/String;"));
+        for (int i = 0; i < nss.size(); i++) {
+            cl.add(new FieldInsnNode(Opcodes.GETSTATIC, holder, "_ns", "[Ljava/lang/String;"));
+            pushInt(cl, i);
+            cl.add(new LdcInsnNode(nss.get(i)));
+            cl.add(new InsnNode(Opcodes.AASTORE));
+        }
         cl.add(new InsnNode(Opcodes.RETURN));
-        clinit.maxStack = 2;
+        clinit.maxStack = 3;
         clinit.maxLocals = 0;
         cn.methods.add(clinit);
 
@@ -193,6 +240,8 @@ public final class ReflectionGateInjector {
         LabelNode found = new LabelNode();
         LabelNode allowReturn = new LabelNode();
         LabelNode deny = new LabelNode();
+        LabelNode notFound = new LabelNode();
+        LabelNode nsLoop = new LabelNode();
 
         // h = FNV_OFFSET
         pushInt(d, FNV_OFFSET);
@@ -251,11 +300,11 @@ public final class ReflectionGateInjector {
         d.add(new InsnNode(Opcodes.ARRAYLENGTH));
         d.add(new JumpInsnNode(Opcodes.IFEQ, deny));
         d.add(scanLoop);
-        // if (j >= _allow.length) goto deny
+        // if (j >= _allow.length) goto notFound  (hash miss → namespace test)
         d.add(new VarInsnNode(Opcodes.ILOAD, 5));
         d.add(new FieldInsnNode(Opcodes.GETSTATIC, holder, "_allow", "[I"));
         d.add(new InsnNode(Opcodes.ARRAYLENGTH));
-        d.add(new JumpInsnNode(Opcodes.IF_ICMPGE, deny));
+        d.add(new JumpInsnNode(Opcodes.IF_ICMPGE, notFound));
         // if (_allow[j] == h) goto found
         d.add(new FieldInsnNode(Opcodes.GETSTATIC, holder, "_allow", "[I"));
         d.add(new VarInsnNode(Opcodes.ILOAD, 5));
@@ -276,6 +325,41 @@ public final class ReflectionGateInjector {
         d.add(found);
         d.add(new JumpInsnNode(Opcodes.GOTO, allowReturn));
 
+        // notFound: the name is not one of ours (graph/keep-set). It is only
+        // denied when it lives inside a namespace this build owns; host names
+        // (Forge, another mod, a third-party library) pass straight through.
+        d.add(notFound);
+        // n = s.replace('.', '/')
+        d.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        d.add(new IntInsnNode(Opcodes.BIPUSH, '.'));
+        d.add(new IntInsnNode(Opcodes.BIPUSH, '/'));
+        d.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/String", "replace",
+                "(CC)Ljava/lang/String;", false));
+        d.add(new VarInsnNode(Opcodes.ASTORE, 6));
+        // j = 0
+        d.add(new InsnNode(Opcodes.ICONST_0));
+        d.add(new VarInsnNode(Opcodes.ISTORE, 5));
+        d.add(nsLoop);
+        // if (j >= _ns.length) goto allowReturn  (outside every owned namespace)
+        d.add(new VarInsnNode(Opcodes.ILOAD, 5));
+        d.add(new FieldInsnNode(Opcodes.GETSTATIC, holder, "_ns", "[Ljava/lang/String;"));
+        d.add(new InsnNode(Opcodes.ARRAYLENGTH));
+        d.add(new JumpInsnNode(Opcodes.IF_ICMPGE, allowReturn));
+        // if (n.startsWith(_ns[j])) goto deny  (ours but not allow-listed)
+        d.add(new VarInsnNode(Opcodes.ALOAD, 6));
+        d.add(new FieldInsnNode(Opcodes.GETSTATIC, holder, "_ns", "[Ljava/lang/String;"));
+        d.add(new VarInsnNode(Opcodes.ILOAD, 5));
+        d.add(new InsnNode(Opcodes.AALOAD));
+        d.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/String", "startsWith",
+                "(Ljava/lang/String;)Z", false));
+        d.add(new JumpInsnNode(Opcodes.IFNE, deny));
+        // j++
+        d.add(new VarInsnNode(Opcodes.ILOAD, 5));
+        d.add(new InsnNode(Opcodes.ICONST_1));
+        d.add(new InsnNode(Opcodes.IADD));
+        d.add(new VarInsnNode(Opcodes.ISTORE, 5));
+        d.add(new JumpInsnNode(Opcodes.GOTO, nsLoop));
+
         // deny: throw new SecurityException("KBox")
         d.add(deny);
         d.add(new TypeInsnNode(Opcodes.NEW, "java/lang/SecurityException"));
@@ -286,7 +370,7 @@ public final class ReflectionGateInjector {
         d.add(new InsnNode(Opcodes.ATHROW));
 
         m.maxStack = 4;
-        m.maxLocals = 6;
+        m.maxLocals = 7;
         return m;
     }
 

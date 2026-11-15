@@ -26,9 +26,9 @@ import javax.crypto.spec.SecretKeySpec;
  * <p>Flow (mirrors {@code LicGen} on the publisher side):
  * <pre>
  *   publish(offline): Ed25519 keypair; .lic = MAGIC||payload||signature(64B)
- *   run(machine)    : LicVerifier.verify()
+ *   run(product)   : LicVerifier.verify()
  *                      ① Ed25519 verify          (anti-forge)
- *                      ② hardware fingerprint    (anti-transfer)
+ *                      ② optional product fingerprint binding (not device binding)
  *                      ③ monotonic clock window  (anti-expire / anti-rewind)
  *                      ④ sessionKey derivation   (anti-patch skip)
  * </pre>
@@ -144,10 +144,10 @@ public final class LicVerifier {
             byte[] secret = new byte[32];
             di.readFully(secret);
 
-            // ② fingerprint bind (anti-transfer; portable seed — see class javadoc)
+            // ② Optional product fingerprint bind. The seed is portable across hosts.
             if (bound == 1 && devFp != null) {
                 byte[] cur = HardwareKeyRing.fingerprint();
-                if (!constantTimeEq(hex(cur), devFp)) return fail("hardware mismatch");
+                if (!constantTimeEq(hex(cur), devFp)) return fail("product fingerprint mismatch");
             }
 
             // ③ time window + anti-rewind

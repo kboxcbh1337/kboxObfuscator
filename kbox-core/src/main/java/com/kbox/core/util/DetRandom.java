@@ -44,6 +44,12 @@ public final class DetRandom extends Random {
         buildSeed = (seed == null || seed.length == 0) ? null : seed.clone();
     }
 
+    /** Returns a defensive copy so scoped callers can restore the prior seed. */
+    public static byte[] currentBuildSeed() {
+        byte[] seed = buildSeed;
+        return seed == null ? null : seed.clone();
+    }
+
     /**
      * {@code ThreadLocalRandom}-style bounded draw on a plain {@link Random}
      * (the JDK only ships this on ThreadLocalRandom, but every pass now uses a

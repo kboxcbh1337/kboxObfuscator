@@ -84,6 +84,12 @@ public final class RuntimeRename {
      *  constants. Returns the input unchanged when the map is empty. */
     public static byte[] remap(byte[] bytes, final Map<String, String> map) {
         if (bytes == null || map == null || map.isEmpty()) return bytes;
+        // Cheap fast path: every mapped name lives under com/kbox/runtime (or its
+        // dotted form). Classes that never mention that prefix cannot be affected,
+        // so skip the full ClassReader/ClassWriter pass for them.
+        if (!contains(bytes, "com/kbox/runtime") && !contains(bytes, "com.kbox.runtime")) {
+            return bytes;
+        }
         final Map<String, String> dotted = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : map.entrySet()) {
             dotted.put(e.getKey().replace('/', '.'), e.getValue().replace('/', '.'));
@@ -108,6 +114,20 @@ public final class RuntimeRename {
         };
         cr.accept(new ClassRemapper(cw, r), 0);
         return cw.toByteArray();
+    }
+
+    /** Raw byte search; class-file names are ASCII, so ISO-8859-1 matching is exact. */
+    private static boolean contains(byte[] haystack, String needle) {
+        int n = needle.length();
+        if (n == 0 || haystack.length < n) return false;
+        outer:
+        for (int i = 0, end = haystack.length - n; i <= end; i++) {
+            for (int j = 0; j < n; j++) {
+                if ((haystack[i + j] & 0xFF) != needle.charAt(j)) continue outer;
+            }
+            return true;
+        }
+        return false;
     }
 
     /** Mapped internal name (or the input when unmapped). */

@@ -338,7 +338,7 @@ public final class ShieldCli {
 
     private static String matrixJson(List<Report> rs) {
         StringBuilder sb = new StringBuilder(2048);
-        sb.append("{\"tool\":\"kboXShield\",\"version\":\"3.0.4\",\"samples\":[");
+        sb.append("{\"tool\":\"kboXShield\",\"version\":\"3.0.6\",\"samples\":[");
         for (int i = 0; i < rs.size(); i++) {
             if (i > 0) sb.append(',');
             sb.append(rs.get(i).toJson());

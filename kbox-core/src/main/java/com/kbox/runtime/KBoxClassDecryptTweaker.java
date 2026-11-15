@@ -24,11 +24,12 @@ import java.util.zip.ZipEntry;
  * interface list, and rewrites the {@code injectIntoClassLoader} parameter
  * type from {@code Object} to {@code LaunchClassLoader}.
  *
- * <p><b>Decryption key:</b> The 32-byte seed is stored in
- * {@code META-INF/kbox/class-seed.bin}. The AES-256-GCM key is derived as
- * {@code SHA-256("KBox-ClassGuard-v1:" + seed)[0:32]}. Encrypted classes
- * begin with the 4-byte magic {@code KBCE}, followed by a 12-byte IV and
- * the GCM-authenticated ciphertext.
+ * <p><b>Decryption key:</b> The class seed is stored in
+ * {@code META-INF/kbox/class-seed.bin}. The AES-256-GCM key is derived from
+ * that seed, the protected product fingerprint, and optional license material.
+ * The product fingerprint is not a physical-device fingerprint. Encrypted classes
+ * begin with a 4-byte XOR-masked header (not the ASCII text {@code KBCE}), followed
+ * by a 12-byte IV and the GCM-authenticated ciphertext.
  */
 public class KBoxClassDecryptTweaker {
 
@@ -75,7 +76,7 @@ public class KBoxClassDecryptTweaker {
         if (basicClass == null || basicClass.length < 4) return basicClass;
         if (decryptKey == null) return basicClass;
 
-        // Fast magic check: encrypted classes start with "KBCE".
+        // Fast check for the four-byte masked header.
         if (basicClass[0] != MAGIC[0] || basicClass[1] != MAGIC[1]
                 || basicClass[2] != MAGIC[2] || basicClass[3] != MAGIC[3]) {
             return basicClass;
@@ -102,8 +103,7 @@ public class KBoxClassDecryptTweaker {
                 System.err.println("[KBox] No class-seed.bin found; class encryption not configured.");
                 return;
             }
-            // Key derivation must match encryptClassBody:
-            // SHA-256("KBox-ClassGuard-v1:" + raw seed bytes), truncated to 32 bytes.
+            // Key derivation must match Packager.encryptClassBody.
             java.security.MessageDigest md = MessageDigest.getInstance("SHA-256");
             md.update(KEY_DOMAIN);
             md.update(seed);

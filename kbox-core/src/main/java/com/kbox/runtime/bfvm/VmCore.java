@@ -1150,10 +1150,28 @@ public final class VmCore {
      */
     private static Object stackRep(Class<?> declared, Object v) {
         if (v == null) return null;
-        if (declared == Character.TYPE) return Integer.valueOf((int) ((Character) v).charValue());
-        if (declared == Boolean.TYPE) return Integer.valueOf(((Boolean) v).booleanValue() ? 1 : 0);
-        if (declared == Byte.TYPE) return Integer.valueOf(((Byte) v).byteValue());
-        if (declared == Short.TYPE) return Integer.valueOf(((Short) v).shortValue());
+        // 入参来自注入的调用桩，按「JVM 栈语义」装箱：byte/short/char/boolean
+        // 实参在 Object[] 里常常是 Integer（方法描述符只有 I，没有 B/S/C/Z）。
+        // 旧实现直接强转 (Byte)/(Short)/(Character)，在真实客户端里抛
+        // ClassCastException: java.lang.Integer cannot be cast to java.lang.Byte
+        // （CtrlClient 1.8.9 的 <clinit> 路径）。这里按 coerceTo 的规则同时接受
+        // 已装箱类型与 Number。
+        if (declared == Character.TYPE) {
+            return Integer.valueOf(v instanceof Character
+                    ? ((Character) v).charValue() : ((Number) v).intValue());
+        }
+        if (declared == Boolean.TYPE) {
+            return Integer.valueOf(v instanceof Boolean
+                    ? (((Boolean) v).booleanValue() ? 1 : 0) : ((Number) v).intValue());
+        }
+        if (declared == Byte.TYPE) {
+            return Integer.valueOf(v instanceof Byte
+                    ? ((Byte) v).byteValue() : ((Number) v).intValue());
+        }
+        if (declared == Short.TYPE) {
+            return Integer.valueOf(v instanceof Short
+                    ? ((Short) v).shortValue() : ((Number) v).intValue());
+        }
         if (declared == Integer.TYPE) return Integer.valueOf(((Number) v).intValue());
         if (declared == Long.TYPE) return Long.valueOf(((Number) v).longValue());
         if (declared == Float.TYPE) return Float.valueOf(((Number) v).floatValue());

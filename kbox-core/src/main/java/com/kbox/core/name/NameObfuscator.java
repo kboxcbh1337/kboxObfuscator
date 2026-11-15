@@ -72,6 +72,11 @@ public final class NameObfuscator {
             mapping.setNameStyle(Mapping.NameStyle.DICTIONARY);
         } else if ("keywords".equals(mode)) {
             mapping.setNameStyle(Mapping.NameStyle.KEYWORDS);
+        } else if ("mixed".equals(mode) || "ili".equals(mode)) {
+            // "Ili1" 式：大小写混排 + 数字后缀，包名与类名同时随机。
+            mapping.setNameStyle(Mapping.NameStyle.MIXED);
+        } else if ("camel".equals(mode)) {
+            mapping.setNameStyle(Mapping.NameStyle.CAMEL);
         }
         buildUnionFind();
         renameClasses();

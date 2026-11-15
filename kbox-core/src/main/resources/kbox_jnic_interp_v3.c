@@ -38,6 +38,39 @@
   #define KBOX_INLINE     static inline
 #endif
 
+/* Java integral arithmetic is modulo 2^N. Use unsigned operations and
+ * bit-preserving copies instead of signed C overflow or implementation-defined
+ * unsigned-to-signed conversions. Shared by narrow and WIDE handlers. */
+KBOX_INLINE jint kbox_i32(uint32_t bits) { jint v; memcpy(&v, &bits, sizeof(v)); return v; }
+KBOX_INLINE jlong kbox_i64(uint64_t bits) { jlong v; memcpy(&v, &bits, sizeof(v)); return v; }
+KBOX_INLINE jint kbox_iadd(jint a, jint b) { return kbox_i32((uint32_t)a + (uint32_t)b); }
+KBOX_INLINE jlong kbox_ladd(jlong a, jlong b) { return kbox_i64((uint64_t)a + (uint64_t)b); }
+KBOX_INLINE jint kbox_ishr(jint a, jint n) {
+    unsigned s = (unsigned)n & 31u;
+    uint32_t bits = (uint32_t)a >> s;
+    if (a < 0 && s != 0) bits |= UINT32_MAX << (32u - s);
+    return kbox_i32(bits);
+}
+KBOX_INLINE jlong kbox_lshr(jlong a, jint n) {
+    unsigned s = (unsigned)n & 63u;
+    uint64_t bits = (uint64_t)a >> s;
+    if (a < 0 && s != 0) bits |= UINT64_MAX << (64u - s);
+    return kbox_i64(bits);
+}
+/* JVM floating-to-integral conversions saturate; NaN converts to zero. */
+KBOX_INLINE jint kbox_to_int(double x) {
+    if (x != x) return 0;
+    if (x >= 2147483647.0) return INT32_MAX;
+    if (x <= -2147483648.0) return INT32_MIN;
+    return (jint)x;
+}
+KBOX_INLINE jlong kbox_to_long(double x) {
+    if (x != x) return 0;
+    if (x >= 9223372036854775808.0) return INT64_MAX;
+    if (x <= -9223372036854775808.0) return INT64_MIN;
+    return (jlong)x;
+}
+
 /* ===== Class resolution that matches JVM semantics ===== */
 /*
  * JNI FindClass resolves through the native method's declaring class loader,
@@ -865,17 +898,25 @@ HANDLER(LDC2_W) {
     }
     ctx->sp++;
 }
+static void kbox_throw_monitor_null(kbox_ctx_t* ctx) {
+    JNIEnv* env = ctx->env;
+    jclass type = (*env)->FindClass(env, "java/lang/NullPointerException");
+    if (type != NULL) {
+        (*env)->ThrowNew(env, type, "null monitor");
+        (*env)->DeleteLocalRef(env, type);
+    }
+    /* Preserve a lookup/allocation exception too; the main loop dispatches it. */
+}
 HANDLER(MONITORENTER) {
-    ctx->sp--;
-    jobject o = (jobject)ctx->stack[ctx->sp].ptr;
-    if (o != NULL) (*ctx->env)->MonitorEnter(ctx->env, o);
-    /* A pending IllegalMonitorStateException / NPE is dispatched by the loop. */
+    jobject o = (jobject)ctx->stack[--ctx->sp].ptr;
+    if (o == NULL) { kbox_throw_monitor_null(ctx); return; }
+    (*ctx->env)->MonitorEnter(ctx->env, o);
 }
 HANDLER(MONITOREXIT) {
-    ctx->sp--;
-    jobject o = (jobject)ctx->stack[ctx->sp].ptr;
-    if (o != NULL) (*ctx->env)->MonitorExit(ctx->env, o);
-    if ((*ctx->env)->ExceptionCheck(ctx->env)) (*ctx->env)->ExceptionClear(ctx->env);
+    jobject o = (jobject)ctx->stack[--ctx->sp].ptr;
+    if (o == NULL) { kbox_throw_monitor_null(ctx); return; }
+    (*ctx->env)->MonitorExit(ctx->env, o);
+    /* Never clear IllegalMonitorStateException: catch/unwind belongs to the loop. */
 }
 
 /* WIDE (0xC4): prefix that widens the index operand of the following
@@ -900,7 +941,7 @@ HANDLER(WIDE) {
     case 0x38: ctx->sp--; ctx->locals[idx].f   = ctx->stack[ctx->sp].f;   break; /* FSTORE */
     case 0x39: ctx->sp--; ctx->locals[idx].d   = ctx->stack[ctx->sp].d;   break; /* DSTORE */
     case 0x3A: ctx->sp--; ctx->locals[idx].ptr = ctx->stack[ctx->sp].ptr; break; /* ASTORE */
-    case 0x84: { int16_t incr = FETCH_S16(ctx); ctx->locals[idx].i += incr; break; } /* IINC */
+    case 0x84: { int16_t incr = FETCH_S16(ctx); ctx->locals[idx].i = kbox_iadd(ctx->locals[idx].i, incr); break; } /* IINC */
     default:   break; /* unknown wide-prefixed opcode: defensive no-op */
     }
 }
@@ -948,9 +989,9 @@ HANDLER(DUP2)     { ctx->stack[ctx->sp]=ctx->stack[ctx->sp-2];ctx->stack[ctx->sp
 HANDLER(SWAP)     { kbox_slot_t t=ctx->stack[ctx->sp-1];ctx->stack[ctx->sp-1]=ctx->stack[ctx->sp-2];ctx->stack[ctx->sp-2]=t; }
 
 /* ---- Integer arithmetic ---- */
-HANDLER(IADD) { ctx->sp--; ctx->stack[ctx->sp-1].i += ctx->stack[ctx->sp].i; }
-HANDLER(ISUB) { ctx->sp--; ctx->stack[ctx->sp-1].i -= ctx->stack[ctx->sp].i; }
-HANDLER(IMUL) { ctx->sp--; ctx->stack[ctx->sp-1].i *= ctx->stack[ctx->sp].i; }
+HANDLER(IADD) { ctx->sp--; ctx->stack[ctx->sp-1].i = kbox_iadd(ctx->stack[ctx->sp-1].i, ctx->stack[ctx->sp].i); }
+HANDLER(ISUB) { ctx->sp--; ctx->stack[ctx->sp-1].i = kbox_i32((uint32_t)ctx->stack[ctx->sp-1].i - (uint32_t)ctx->stack[ctx->sp].i); }
+HANDLER(IMUL) { ctx->sp--; ctx->stack[ctx->sp-1].i = kbox_i32((uint32_t)ctx->stack[ctx->sp-1].i * (uint32_t)ctx->stack[ctx->sp].i); }
 /* Division by zero must surface as a Java ArithmeticException (JVMS idiv/irem),
  * NOT trap in C: an unchecked `a / 0` raises #DE on x86 and kills the process
  * with EXCEPTION_INT_DIVIDE_BY_ZERO (observed on `safeDiv(1,0)` inside a
@@ -983,19 +1024,19 @@ HANDLER(IREM) {
     if (b == -1) { ctx->stack[ctx->sp++].i = 0; return; }
     ctx->stack[ctx->sp++].i = a % b;
 }
-HANDLER(INEG) { ctx->stack[ctx->sp-1].i = -ctx->stack[ctx->sp-1].i; }
-HANDLER(ISHL) { ctx->sp--; ctx->stack[ctx->sp-1].i <<= (ctx->stack[ctx->sp].i & 0x1F); }
-HANDLER(ISHR) { ctx->sp--; ctx->stack[ctx->sp-1].i >>= (ctx->stack[ctx->sp].i & 0x1F); }
+HANDLER(INEG) { ctx->stack[ctx->sp-1].i = kbox_i32(0u - (uint32_t)ctx->stack[ctx->sp-1].i); }
+HANDLER(ISHL) { ctx->sp--; ctx->stack[ctx->sp-1].i = kbox_i32((uint32_t)ctx->stack[ctx->sp-1].i << ((uint32_t)ctx->stack[ctx->sp].i & 31u)); }
+HANDLER(ISHR) { ctx->sp--; ctx->stack[ctx->sp-1].i = kbox_ishr(ctx->stack[ctx->sp-1].i, ctx->stack[ctx->sp].i); }
 HANDLER(IUSHR){ ctx->sp--; ctx->stack[ctx->sp-1].i = (jint)(((uint32_t)ctx->stack[ctx->sp-1].i) >> (ctx->stack[ctx->sp].i & 0x1F)); }
 HANDLER(IAND) { ctx->sp--; ctx->stack[ctx->sp-1].i &= ctx->stack[ctx->sp].i; }
 HANDLER(IOR)  { ctx->sp--; ctx->stack[ctx->sp-1].i |= ctx->stack[ctx->sp].i; }
 HANDLER(IXOR) { ctx->sp--; ctx->stack[ctx->sp-1].i ^= ctx->stack[ctx->sp].i; }
-HANDLER(IINC) { int idx = FETCH(ctx); int8_t incr = (int8_t)FETCH(ctx); ctx->locals[idx].i += incr; }
+HANDLER(IINC) { int idx = FETCH(ctx); int8_t incr = (int8_t)FETCH(ctx); ctx->locals[idx].i = kbox_iadd(ctx->locals[idx].i, incr); }
 
 /* ---- Long arithmetic ---- */
-HANDLER(LADD) { ctx->sp--; ctx->stack[ctx->sp-1].j += ctx->stack[ctx->sp].j; }
-HANDLER(LSUB) { ctx->sp--; ctx->stack[ctx->sp-1].j -= ctx->stack[ctx->sp].j; }
-HANDLER(LMUL) { ctx->sp--; ctx->stack[ctx->sp-1].j *= ctx->stack[ctx->sp].j; }
+HANDLER(LADD) { ctx->sp--; ctx->stack[ctx->sp-1].j = kbox_ladd(ctx->stack[ctx->sp-1].j, ctx->stack[ctx->sp].j); }
+HANDLER(LSUB) { ctx->sp--; ctx->stack[ctx->sp-1].j = kbox_i64((uint64_t)ctx->stack[ctx->sp-1].j - (uint64_t)ctx->stack[ctx->sp].j); }
+HANDLER(LMUL) { ctx->sp--; ctx->stack[ctx->sp-1].j = kbox_i64((uint64_t)ctx->stack[ctx->sp-1].j * (uint64_t)ctx->stack[ctx->sp].j); }
 /* Long division: same #DE hazard as the int form (ldiv/lrem also throw
  * ArithmeticException in Java, and LONG_MIN / -1 overflows in C). */
 HANDLER(LDIV) {
@@ -1012,12 +1053,12 @@ HANDLER(LREM) {
     if (b == -1) { ctx->stack[ctx->sp++].j = 0; return; }
     ctx->stack[ctx->sp++].j = a % b;
 }
-HANDLER(LNEG) { ctx->stack[ctx->sp-1].j = -ctx->stack[ctx->sp-1].j; }
+HANDLER(LNEG) { ctx->stack[ctx->sp-1].j = kbox_i64(UINT64_C(0) - (uint64_t)ctx->stack[ctx->sp-1].j); }
 HANDLER(LAND) { ctx->sp--; ctx->stack[ctx->sp-1].j &= ctx->stack[ctx->sp].j; }
 HANDLER(LOR)  { ctx->sp--; ctx->stack[ctx->sp-1].j |= ctx->stack[ctx->sp].j; }
 HANDLER(LXOR) { ctx->sp--; ctx->stack[ctx->sp-1].j ^= ctx->stack[ctx->sp].j; }
-HANDLER(LSHL) { ctx->sp--; ctx->stack[ctx->sp-1].j <<= (ctx->stack[ctx->sp].i & 0x3F); }
-HANDLER(LSHR) { ctx->sp--; ctx->stack[ctx->sp-1].j >>= (ctx->stack[ctx->sp].i & 0x3F); }
+HANDLER(LSHL) { ctx->sp--; ctx->stack[ctx->sp-1].j = kbox_i64((uint64_t)ctx->stack[ctx->sp-1].j << ((uint32_t)ctx->stack[ctx->sp].i & 63u)); }
+HANDLER(LSHR) { ctx->sp--; ctx->stack[ctx->sp-1].j = kbox_lshr(ctx->stack[ctx->sp-1].j, ctx->stack[ctx->sp].i); }
 HANDLER(LUSHR){ ctx->sp--; ctx->stack[ctx->sp-1].j = (jlong)(((uint64_t)ctx->stack[ctx->sp-1].j) >> (ctx->stack[ctx->sp].i & 0x3F)); }
 
 /* ---- Float ---- */
@@ -1087,11 +1128,11 @@ HANDLER(I2D) { ctx->stack[ctx->sp-1].d = (jdouble)ctx->stack[ctx->sp-1].i; }
 HANDLER(L2I) { ctx->stack[ctx->sp-1].i = (jint)ctx->stack[ctx->sp-1].j; }
 HANDLER(L2F) { ctx->stack[ctx->sp-1].f = (jfloat)ctx->stack[ctx->sp-1].j; }
 HANDLER(L2D) { ctx->stack[ctx->sp-1].d = (jdouble)ctx->stack[ctx->sp-1].j; }
-HANDLER(F2I) { ctx->stack[ctx->sp-1].i = (jint)ctx->stack[ctx->sp-1].f; }
-HANDLER(F2L) { ctx->stack[ctx->sp-1].j = (jlong)ctx->stack[ctx->sp-1].f; }
+HANDLER(F2I) { ctx->stack[ctx->sp-1].i = kbox_to_int(ctx->stack[ctx->sp-1].f); }
+HANDLER(F2L) { ctx->stack[ctx->sp-1].j = kbox_to_long(ctx->stack[ctx->sp-1].f); }
 HANDLER(F2D) { ctx->stack[ctx->sp-1].d = (jdouble)ctx->stack[ctx->sp-1].f; }
-HANDLER(D2I) { ctx->stack[ctx->sp-1].i = (jint)ctx->stack[ctx->sp-1].d; }
-HANDLER(D2L) { ctx->stack[ctx->sp-1].j = (jlong)ctx->stack[ctx->sp-1].d; }
+HANDLER(D2I) { ctx->stack[ctx->sp-1].i = kbox_to_int(ctx->stack[ctx->sp-1].d); }
+HANDLER(D2L) { ctx->stack[ctx->sp-1].j = kbox_to_long(ctx->stack[ctx->sp-1].d); }
 HANDLER(D2F) { ctx->stack[ctx->sp-1].f = (jfloat)ctx->stack[ctx->sp-1].d; }
 HANDLER(I2B) { ctx->stack[ctx->sp-1].i = (jint)(int8_t)ctx->stack[ctx->sp-1].i; }
 HANDLER(I2C) { ctx->stack[ctx->sp-1].i = (jint)(uint16_t)ctx->stack[ctx->sp-1].i; }

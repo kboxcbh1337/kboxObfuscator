@@ -999,6 +999,71 @@ public final class ShieldPacker {
             metaImg = mb.image;
             info(log, "  vm-meta: nested size=" + metaImg.length + " seed=" + hx8(mseed));
         }
+        // ---- 自检过滤：不可预演的镜像回退为非虚拟化 ----
+        // Java 侧执行引擎没有宿主地址空间：REG_LD/REG_ST 与无回调的 REG_NATIVE
+        // 一律返回 VM_ERR_FAULT。运行期汇编引擎执行的是真实内存访问，因此这两类
+        // 镜像**无法**在构建期预演出与运行期一致的期望值；若强行写入
+        // KboxVmRec.self_expect，运行期自检必然失配并跳进 .Ldead。
+        // 正确做法：这类函数放弃虚拟化（回退到其它保护层），而不是让整次加壳
+        // 以 "vm_exec self-check failed" 失败。
+        int[] vmIn;
+        int[] vmExpect;
+        {
+            int dropped = 0;
+            for (int i = 0; i < vms.size(); ) {
+                byte[] inBuf = new byte[4];
+                randomBytes(inBuf, 0, 4);
+                int in = Bin.i32(inBuf, 0);
+                long[] gprs = new long[VmIsa.VM_MACH_GPRS];
+                gprs[VmIsa.GPR_RAX] = in & 0xFFFFFFFFL;   // 自检约定：输入置于虚拟 rax
+                int[] out = new int[1];
+                int rc = VmEngine.vmExecMach(vms.get(i).image,
+                        vms.get(i).image.length, gprs, out, null);
+                if (rc != VmIsa.VM_OK) {
+                    VmFunc f = vms.remove(i);
+                    ++dropped;
+                    info(log, "  vm: 跳过镜像 target=" + hx(f.targetRva)
+                            + "（构建期不可预演 err=" + rc + "，回退为非虚拟化）");
+                    continue;
+                }
+                ++i;
+            }
+            if (dropped > 0) {
+                info(log, "  vm: " + dropped + " 个镜像改为非虚拟化，剩余 " + vms.size() + " 个");
+                // 被剔除函数的入口补丁必须一并撤销，且剩余函数的 trampoline 槽位要
+                // 重新连续编号——否则 trampRva 会指向被裁掉后超出 trampCount 的槽。
+                entryPatches.clear();
+                for (int k = 0; k < vms.size(); ++k) {
+                    VmFunc f = vms.get(k);
+                    if (f.targetRva == 0) {
+                        continue;                      // 内置自检镜像无入口
+                    }
+                    f.trampRva = stubRva + blobAligned + k * kTrampSize;
+                    entryPatches.add(new int[] { f.entryRaw, f.targetRva, f.trampRva });
+                }
+            }
+            vmIn = new int[vms.size()];
+            vmExpect = new int[vms.size()];
+            for (int i = 0; i < vms.size(); ++i) {
+                byte[] inBuf = new byte[4];
+                randomBytes(inBuf, 0, 4);
+                vmIn[i] = Bin.i32(inBuf, 0);
+                long[] gprs = new long[VmIsa.VM_MACH_GPRS];
+                gprs[VmIsa.GPR_RAX] = vmIn[i] & 0xFFFFFFFFL;
+                int[] out = new int[1];
+                int rc = VmEngine.vmExecMach(vms.get(i).image,
+                        vms.get(i).image.length, gprs, out, null);
+                if (rc != VmIsa.VM_OK) {
+                    // 过滤后本不该再失败；留断言式报错便于发现引擎自身回归。
+                    error(log, "kbox_packer: vm_exec self-check failed after filter: err=" + rc);
+                    return 1;
+                }
+                vmExpect[i] = out[0];
+                info(log, "  vm[" + i + "]: size=" + vms.get(i).image.length
+                        + " in=" + hx8(vmIn[i]) + " expect=" + hx8(vmExpect[i])
+                        + " target=" + hx(vms.get(i).targetRva));
+            }
+        }
         int[] vmImgOff = new int[vms.size()];
         byte[][] vmBlobs = new byte[vms.size()][];
         int vmTotal = 0;
@@ -1020,29 +1085,6 @@ public final class ShieldPacker {
             vmImgOff[i] = vmTotal;
             vmTotal += Bin.alignUp(unit, 16);
             vmBlobs[i] = blob.toArray();
-        }
-        // 自检输入随机化；期望值由 C++ 引擎预演（运行期汇编引擎须与其一致）
-        int[] vmIn = new int[vms.size()];
-        int[] vmExpect = new int[vms.size()];
-        {
-            for (int i = 0; i < vms.size(); ++i) {
-                byte[] inBuf = new byte[4];
-                randomBytes(inBuf, 0, 4);
-                vmIn[i] = Bin.i32(inBuf, 0);
-                long[] gprs = new long[VmIsa.VM_MACH_GPRS];
-                gprs[VmIsa.GPR_RAX] = vmIn[i] & 0xFFFFFFFFL;   // 自检约定：输入置于虚拟 rax
-                int[] out = new int[1];
-                final int rc = VmEngine.vmExecMach(vms.get(i).image,
-                        vms.get(i).image.length, gprs, out, null);
-                if (rc != VmIsa.VM_OK) {
-                    error(log, "kbox_packer: vm_exec self-check failed: err=" + rc);
-                    return 1;
-                }
-                vmExpect[i] = out[0];
-                info(log, "  vm[" + i + "]: size=" + vms.get(i).image.length
-                        + " in=" + hx8(vmIn[i]) + " expect=" + hx8(vmExpect[i])
-                        + " target=" + hx(vms.get(i).targetRva));
-            }
         }
         final int vmAligned = vmTotal;
         // trampoline 仅服务于被虚拟化的标记函数（内置自检镜像无入口可改写）

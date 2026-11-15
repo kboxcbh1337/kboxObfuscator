@@ -454,6 +454,14 @@ public final class ProtectorGui {
     private void runPipeline(String in, String out, String cfg, String cc, String opts) {
         try {
             KBoxLog.setLevel(KBoxLog.LEVEL_DEBUG);
+            // Aegis stores method bodies in a separate container and requires its matching runtime.
+            if (jbool(opts, "aegProtect", false)) {
+                runAegProtect(in, out);
+                status = "done";
+                summary = "Aegis output: " + out + " + " + out
+                        + ".aeg (requires the matching AegisVM runtime)";
+                return;
+            }
             ProtectionConfig p = ConfigLoader.load(cfg.isEmpty() ? null : Paths.get(cfg));
             applyOptions(p, opts);
             if (!cc.isEmpty()) p.setCc(cc);
@@ -470,6 +478,23 @@ public final class ProtectorGui {
         } finally {
             running = false;
         }
+    }
+
+    private void runAegProtect(String in, String out) throws Exception {
+        java.util.zip.ZipFile zf = new java.util.zip.ZipFile(new java.io.File(in));
+        com.kbox.core.aeg.AegPolicy policy;
+        try {
+            policy = com.kbox.core.aeg.AegPolicy.forJar(zf);
+        } finally {
+            zf.close();
+        }
+        com.kbox.core.aeg.AegProtector.Report report = com.kbox.core.aeg.AegProtector.protect(
+                Paths.get(in), Paths.get(out), Paths.get(out + ".aeg"), policy,
+                System.currentTimeMillis());
+        KBoxLog.info("aeg", "Protected " + report.classesShielded + " classes and "
+                + report.methodsProtected + " methods; container: " + out + ".aeg");
+        KBoxLog.info("aeg", "Run with the matching AegisVM runtime and -Dkbox.aeg.file="
+                + out + ".aeg");
     }
 
     /** 与旧 Swing 版 doRun() 对齐的选项映射。 */
@@ -549,6 +574,22 @@ public final class ProtectorGui {
         p.setJnicFullCoverage(jbool(o, "jnicFull", false));
         p.setVmpFullCoverage(jbool(o, "vmpFull", false));
         p.setParallelThreads(jint(o, "threads", 0));
+        p.setKryptonXEnabled(jbool(o, "kx", false));
+        String kxMode = jstr(o, "kxMode");
+        if (!kxMode.isEmpty()) {
+            try {
+                p.setKryptonXMode(com.kbox.kx.config.KxConfig.Mode.parse(kxMode)
+                        .name().toLowerCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException ignore) {
+                // Let pipeline validation report invalid configuration.
+            }
+        }
+        p.setKryptonXCompatibilityStrict(jbool(o, "kxStrict", true));
+        p.setKryptonXGrain(jbool(o, "kxGrain", true));
+        p.setKryptonXLanguage(jbool(o, "kxLanguage", true));
+        p.setKryptonXCryptography(jbool(o, "kxCrypto", true));
+        p.setKryptonXAuthorization(jbool(o, "kxAuthz", true));
+        p.setKryptonXLeakage(jbool(o, "kxLeakage", true));
     }
 
     // ============================================================

@@ -14,7 +14,18 @@ import org.objectweb.asm.tree.analysis.Frame;
 import org.objectweb.asm.tree.analysis.SourceInterpreter;
 import org.objectweb.asm.tree.analysis.SourceValue;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Scans every class for reflective / dynamic patterns and seeds the graph's
@@ -52,32 +63,124 @@ public final class ReflectionScanner {
     private static final String PROXY_NEW = "newProxyInstance";
     private static final String SERVICE_LOADER_LOAD = "load";
 
+    /** Classes per work item in the parallel scan (amortises task overhead). */
+    private static final int SCAN_CHUNK = 16;
+
     public void scan(ClassGraph graph) {
-        for (ClassNode cn : graph.getClasses().values()) {
+        List<ClassNode> classes = new ArrayList<>(graph.getClasses().values());
+        // 线程数：-Dkbox.scan.threads=N 覆盖（N<=0 或未设置时取 CPU 核数）。
+        // 并行只改变"谁来计算"，不改变合并顺序，因此结果与串行完全一致。
+        int override = Integer.getInteger("kbox.scan.threads", 0);
+        int cores = Runtime.getRuntime().availableProcessors();
+        int poolSize = override > 0
+                ? Math.max(1, Math.min(override, classes.size()))
+                : Math.max(1, Math.min(cores, classes.size()));
+        // 每个类的扫描结果先落在各自的局部集合里，绝不并发写 graph 的
+        // LinkedHashSet（keepSet / references 都不是线程安全的）。
+        ClassScan[] results = new ClassScan[classes.size()];
+        if (poolSize <= 1) {
+            for (int i = 0; i < classes.size(); i++) {
+                results[i] = scanClass(classes.get(i));
+            }
+        } else {
+            ExecutorService pool = Executors.newFixedThreadPool(poolSize);
+            final AtomicInteger cursor = new AtomicInteger(0);
+            List<Future<?>> futures = new ArrayList<>(poolSize);
+            for (int t = 0; t < poolSize; t++) {
+                futures.add(pool.submit(new Callable<Void>() {
+                    @Override public Void call() {
+                        while (true) {
+                            int start = cursor.getAndAdd(SCAN_CHUNK);
+                            if (start >= classes.size()) return null;
+                            int end = Math.min(start + SCAN_CHUNK, classes.size());
+                            // 结果按下标写回，索引不重叠；合并阶段仍按 graph 顺序。
+                            for (int i = start; i < end; i++) {
+                                results[i] = scanClass(classes.get(i));
+                            }
+                        }
+                    }
+                }));
+            }
+            pool.shutdown();
             try {
-                scanOne(graph, cn);
-            } catch (Exception e) {
-                // Per-class failure must not abort the whole build.
-                KBoxLog.warn(TAG, "Scan failed for " + cn.name + ": " + e.getMessage());
+                pool.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            for (Future<?> f : futures) {
+                try {
+                    f.get();
+                } catch (Exception e) {
+                    KBoxLog.warn(TAG, "Scan worker failed: " + e);
+                }
+            }
+        }
+        // 按 graph 的类顺序（即串行版本迭代顺序）合并，keep-set 的成员与写入
+        // 顺序都与串行版本完全一致（LinkedHashSet 去重），因此下游 autokeep /
+        // 反射门数字可复现，且不依赖线程调度。
+        int failed = 0;
+        for (ClassScan r : results) {
+            if (r == null) continue;
+            if (r.failed) failed++;
+            for (MemberRef m : r.keeps) graph.keep(m);
+            for (Map.Entry<String, Set<String>> e : r.refs.entrySet()) {
+                for (String to : e.getValue()) graph.addReference(e.getKey(), to);
             }
         }
         KBoxLog.info(TAG, "Keep-set size after reflection scan: " + graph.getKeepSet().size());
+        KBoxLog.info(TAG, "Reflection scan done: " + classes.size() + " classes, pool=" + poolSize
+                + ", failed=" + failed);
+    }
+
+    /** 单个类的局部扫描结果。仅在合并阶段回到 graph，线程间不共享。 */
+    private static final class ClassScan {
+        final Set<MemberRef> keeps = new LinkedHashSet<>();
+        final Map<String, Set<String>> refs = new LinkedHashMap<>();
+        boolean failed;
+
+        void keep(MemberRef ref) { keeps.add(ref); }
+
+        void addReference(String from, String to) {
+            if (from == null || to == null || from.equals(to)) return;
+            refs.computeIfAbsent(from, k -> new LinkedHashSet<>()).add(to);
+        }
+    }
+
+    private ClassScan scanClass(ClassNode cn) {
+        ClassScan r = new ClassScan();
+        try {
+            scanOne(r, cn);
+        } catch (Exception e) {
+            // Per-class failure must not abort the whole build.
+            r.failed = true;
+            KBoxLog.warn(TAG, "Scan failed for " + cn.name + ": " + e.getMessage());
+        }
+        return r;
     }
 
     @SuppressWarnings("unchecked")
-    private void scanOne(ClassGraph graph, ClassNode cn) {
+    private void scanOne(ClassScan graph, ClassNode cn) {
         for (MethodNode mn : (List<MethodNode>) cn.methods) {
             if (mn.instructions == null) continue;
 
             // Fast path: scan instruction-by-instruction for the common patterns.
+            // 同时记录本方法是否调用了「按字符串名查找」的反射 API —— 没有该类
+            // 调用的方法在慢路径里不可能产出任何 keep 项（reflectionNameArg 只
+            // 认这五个 API），可以安全跳过整个数据流分析（SourceInterpreter
+            // 仍是当前最大热点）。注意：只看 owner==java/lang/Class 还不够，
+            // getName/isInstance/newInstance 等调用也会命中同一个 owner。
+            boolean classReflectionCall = false;
             for (int i = 0; i < mn.instructions.size(); i++) {
                 org.objectweb.asm.tree.AbstractInsnNode ins = mn.instructions.get(i);
                 if (ins instanceof MethodInsnNode) {
-                    handleMethodInsn(graph, (MethodInsnNode) ins);
+                    MethodInsnNode mi = (MethodInsnNode) ins;
+                    if (isNameTakingReflection(mi)) classReflectionCall = true;
+                    handleMethodInsn(graph, mi);
                 } else if (ins instanceof InvokeDynamicInsnNode) {
                     handleLambda(graph, (InvokeDynamicInsnNode) ins);
                 }
             }
+            if (!classReflectionCall) continue;
 
             // Slow path: data-flow aware recovery of the STRING ARGUMENTS of the
             // reflective lookup APIs.
@@ -124,8 +227,17 @@ public final class ReflectionScanner {
         }
     }
 
+    /** True for the reflective lookups whose name argument {@link #reflectionNameArg} can recover. */
+    private static boolean isNameTakingReflection(MethodInsnNode mi) {
+        if (!"java/lang/Class".equals(mi.owner)) return false;
+        String m = mi.name;
+        return CLASS_FOR_NAME.equals(m)
+                || CLASS_GET_DECLARED_METHOD.equals(m) || CLASS_GET_METHOD.equals(m)
+                || CLASS_GET_DECLARED_FIELD.equals(m) || CLASS_GET_FIELD.equals(m);
+    }
+
     /** Handles direct {@code Class.forName(String)} etc. resolved via the preceding LDC. */
-    private void handleMethodInsn(ClassGraph graph, MethodInsnNode mi) {
+    private void handleMethodInsn(ClassScan graph, MethodInsnNode mi) {
         String m = mi.name;
         String owner = mi.owner;
         if (owner.equals("java/lang/Class") && m.equals(CLASS_FOR_NAME)) {
@@ -160,7 +272,7 @@ public final class ReflectionScanner {
     }
 
     /** Captured method/handle from a lambda or method-reference bootstrap. */
-    private void handleLambda(ClassGraph graph, InvokeDynamicInsnNode id) {
+    private void handleLambda(ClassScan graph, InvokeDynamicInsnNode id) {
         // LambdaMetafactory's bootstrap arguments are pure symbolic references
         // (MethodHandle for the implementation, MethodType for the SAM). ASM's
         // ClassRemapper rewrites owner/name/desc in both, so they do NOT need to

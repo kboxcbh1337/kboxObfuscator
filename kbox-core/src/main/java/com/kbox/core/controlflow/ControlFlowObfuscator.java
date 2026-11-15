@@ -1721,8 +1721,10 @@ public final class ControlFlowObfuscator {
             // received an MBA substitution. COMPUTE_MAXS recomputes it anyway,
             // but the tree-time value must stay sound for analyzers.
             if (mn.maxStack < 3) mn.maxStack = 3;
-            KBoxLog.debug(TAG, "    [subst] " + mn.name + mn.desc + ": "
-                    + done + " IADD -> (x|y)+(x&y) MBA substitution");
+            if (KBoxLog.isDebug()) {
+                KBoxLog.debug(TAG, "    [subst] " + mn.name + mn.desc + ": "
+                        + done + " IADD -> (x|y)+(x&y) MBA substitution");
+            }
         }
         return done;
     }

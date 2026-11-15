@@ -199,6 +199,8 @@ public final class ConfigLoader {
             case "obfuscateConstants": cfg.setObfuscateConstants(bool(val)); break;
             case "mbaConstants": cfg.setMbaConstants(Integer.parseInt(val.trim())); break;
             case "honeypot": cfg.setHoneypotLevel(Integer.parseInt(val.trim())); break;
+            case "verifyDump": cfg.setVerifyDump(bool(val)); break;
+            case "packThreads": cfg.setPackThreads(Integer.parseInt(val.trim())); break;
             case "opaqueStateMachine": cfg.setOpaqueStateMachine(Integer.parseInt(val.trim())); break;
             case "blobMockFill": cfg.setBlobMockFill(Integer.parseInt(val.trim())); break;
             case "methodSplit": cfg.setMethodSplit(Integer.parseInt(val.trim())); break;
@@ -216,6 +218,28 @@ public final class ConfigLoader {
             case "signalPoison": cfg.setSignalPoison(Integer.parseInt(val.trim())); break;
             case "buildSigBind": cfg.setBuildSigBind(Integer.parseInt(val.trim())); break;
             case "typeConfusion": cfg.setTypeConfusionStrength(Integer.parseInt(val.trim())); break;
+            // ---- KRYPTON-X 7.0 (KX) ----
+            // 未知键仍按既有规则忽略；已知键的非法取值抛 KBoxException，
+            // 由 load() 聚合后整体失败（与 KxConfig 的 strict 语义一致）。
+            case "kryptonX.enabled": cfg.setKryptonXEnabled(bool(val)); break;
+            case "kryptonX.mode": cfg.setKryptonXMode(kxMode(val)); break;
+            case "kryptonX.grain.enabled": cfg.setKryptonXGrain(bool(val)); break;
+            case "kryptonX.language.enabled": cfg.setKryptonXLanguage(bool(val)); break;
+            case "kryptonX.runtime.backend": cfg.setKryptonXRuntimeBackend(kxBackend(val)); break;
+            case "kryptonX.cryptography.enabled": cfg.setKryptonXCryptography(bool(val)); break;
+            case "kryptonX.cryptography.algorithmProfile":
+                cfg.setKryptonXAlgorithmProfile(kxProfile(val)); break;
+            case "kryptonX.distributedKey.enabled": cfg.setKryptonXDistributedKey(bool(val)); break;
+            case "kryptonX.distributedKey.mode":
+                cfg.setKryptonXDistributedKeyMode(kxDkgMode(val)); break;
+            case "kryptonX.authorization.enabled": cfg.setKryptonXAuthorization(bool(val)); break;
+            case "kryptonX.leakage.enabled": cfg.setKryptonXLeakage(bool(val)); break;
+            case "kryptonX.formalVerification.enabled":
+                cfg.setKryptonXFormalVerification(bool(val)); break;
+            case "kryptonX.hardwareValidation.enabled":
+                cfg.setKryptonXHardwareValidation(bool(val)); break;
+            case "kryptonX.compatibility.strict":
+                cfg.setKryptonXCompatibilityStrict(bool(val)); break;
             case "parallelThreads": cfg.setParallelThreads(Integer.parseInt(val)); break;
             case "gpuAccel": cfg.setGpuAccel(bool(val)); break;
             case "mappingFile": cfg.setMappingFile(val); break;
@@ -280,7 +304,9 @@ public final class ConfigLoader {
             case "nativeEligiblePrefix": addAll(cfg.getNativeEligiblePrefixes(), val); break;
             case "nativeExcludePrefix": addAll(cfg.getNativeExcludePrefixes(), val); break;
             case "vmpExcludePrefix": addAll(cfg.getVmpExcludePrefixes(), val); break;
+            case "vmpIncludePrefix": addAll(cfg.getVmpIncludePrefixes(), val); break;
             case "jnicExcludePrefix": addAll(cfg.getJnicExcludePrefixes(), val); break;
+            case "jnicIncludePrefix": addAll(cfg.getJnicIncludePrefixes(), val); break;
             case "bodyExcludePrefix": addAll(cfg.getBodyProtectExcludePrefixes(), val); break;
             case "entryPoint": cfg.getEntryPoints().add(val); break;
             case "encryptResource": addAll(cfg.getEncryptResourcePatterns(), val); break;
@@ -308,6 +334,48 @@ public final class ConfigLoader {
         } catch (Exception e) {
             throw new KBoxException("not a valid integer (default would be " + dflt + ")");
         }
+    }
+
+    // ---- KRYPTON-X：复用 KxConfig 的解析器，非法值统一转成 KBoxException ----
+
+    private static String kxMode(String v) {
+        try {
+            switch (com.kbox.kx.config.KxConfig.Mode.parse(v)) {
+                case TRADITIONAL: return "traditional";
+                case HYBRID: return "hybrid";
+                case SEMANTIC_PROTECTION:
+                default: return "semantic-protection";
+            }
+        } catch (IllegalArgumentException e) {
+            throw new KBoxException(e.getMessage());
+        }
+    }
+
+    private static String kxBackend(String v) {
+        try {
+            return com.kbox.kx.config.KxConfig.RuntimeBackend.parse(v)
+                    .name().toLowerCase(java.util.Locale.ROOT);
+        } catch (IllegalArgumentException e) {
+            throw new KBoxException(e.getMessage());
+        }
+    }
+
+    private static String kxProfile(String v) {
+        String t = v.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!com.kbox.kx.config.KxConfig.PROFILE_APPROVED.equals(t)) {
+            throw new KBoxException("kryptonX.cryptography.algorithmProfile 非法值: " + v
+                    + "（仅支持 " + com.kbox.kx.config.KxConfig.PROFILE_APPROVED + "）");
+        }
+        return com.kbox.kx.config.KxConfig.PROFILE_APPROVED;
+    }
+
+    private static String kxDkgMode(String v) {
+        try {
+            return com.kbox.kx.config.KxConfig.DistributedKeyMode.parse(v)
+                    .name().toLowerCase(java.util.Locale.ROOT);
+        } catch (IllegalArgumentException e) {
+            throw new KBoxException(e.getMessage());
+    }
     }
 
     /**

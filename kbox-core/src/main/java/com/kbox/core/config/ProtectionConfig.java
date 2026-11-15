@@ -334,6 +334,22 @@ public final class ProtectionConfig {
      *  (over the output jar) into the manifest and verifies at runtime. */
     private int buildSigBind = 0;
 
+    // === KRYPTON-X 7.0 (KX) — opt-in, default-off; keys are kryptonX.* ===
+    private boolean kryptonXEnabled = false;
+    private String kryptonXMode = "semantic-protection";
+    private boolean kryptonXGrain = true;
+    private boolean kryptonXLanguage = true;
+    private String kryptonXRuntimeBackend = "auto";
+    private boolean kryptonXCryptography = true;
+    private String kryptonXAlgorithmProfile = "approved";
+    private boolean kryptonXDistributedKey = false;
+    private String kryptonXDistributedKeyMode = "continuous";
+    private boolean kryptonXAuthorization = true;
+    private boolean kryptonXLeakage = true;
+    private boolean kryptonXFormalVerification = false;
+    private boolean kryptonXHardwareValidation = false;
+    private boolean kryptonXCompatibilityStrict = true;
+
     /** Parallel pipeline threads (0 = auto = CPU cores). */
     private int parallelThreads = 0;
     /** Use GPU (Aparapi/OpenCL) for bulk string-encryption when available. */
@@ -433,6 +449,14 @@ public final class ProtectionConfig {
     private final Set<String> vmpExcludePrefixes = new HashSet<>();
 
     /**
+     * VMP-only inclusion whitelist (config key {@code vmpIncludePrefix}).
+     * Empty = honour the shared {@link #nativeEligiblePrefixes} whitelist;
+     * non-empty = only these prefixes are auto-selected for VMP. Lets a caller
+     * virtualize just the client package while JNIC still covers everything.
+     */
+    private final Set<String> vmpIncludePrefixes = new HashSet<>();
+
+    /**
      * Classes whose method BODIES must stay verbatim — not just their names.
      *
      * <p>Populated with Mixin classes and their targets. {@code keepPrefixes}
@@ -478,6 +502,13 @@ public final class ProtectionConfig {
      * the JNIC Java→C sinking pass is skipped for these classes.
      */
     private final Set<String> jnicExcludePrefixes = new HashSet<>();
+
+    /**
+     * JNIC-only inclusion whitelist (config key {@code jnicIncludePrefix}).
+     * Empty = honour the shared {@link #nativeEligiblePrefixes} whitelist;
+     * non-empty = only these prefixes are auto-selected for JNIC.
+     */
+    private final Set<String> jnicIncludePrefixes = new HashSet<>();
 
     // --- S8 JNIC EPL-driven layering ---
     // Default false: when nativeMethod/nativeMethods are configured explicitly, the
@@ -645,6 +676,21 @@ public final class ProtectionConfig {
      * cannot be serialized is dropped from the output jar (risky).
      */
     private boolean rollbackToOriginalBytes = true;
+
+    /**
+     * When {@code true}, the packager writes the failing class bytes to a temp
+     * file for post-mortem analysis. Off by default: dumping every verify
+     * failure is pure I/O overhead and does not change the output jar. Also
+     * enabled by {@code -Dkbox.diag.dump=true}.
+     */
+    private boolean verifyDump = false;
+
+    /**
+     * Packaging worker threads. {@code 0} = automatic ({@code min(8, cores)}).
+     * Also settable via {@code -Dkbox.pack.threads=N} (system property wins).
+     * Lower values reduce peak heap when packaging runs under a tight -Xmx.
+     */
+    private int packThreads = 0;
 
     /**
      * When {@code true}, the entire package path (directory structure) of
@@ -934,6 +980,35 @@ public final class ProtectionConfig {
     private int typeConfusionStrength = 0;
     public int getTypeConfusionStrength() { return typeConfusionStrength; }
     public void setTypeConfusionStrength(int v) { typeConfusionStrength = Math.max(0, Math.min(3, v)); }
+    // === KRYPTON-X 7.0 (KX) ===
+    public boolean isKryptonXEnabled() { return kryptonXEnabled; }
+    public void setKryptonXEnabled(boolean v) { kryptonXEnabled = v; }
+    public String getKryptonXMode() { return kryptonXMode; }
+    public void setKryptonXMode(String v) { kryptonXMode = v; }
+    public boolean isKryptonXGrain() { return kryptonXGrain; }
+    public void setKryptonXGrain(boolean v) { kryptonXGrain = v; }
+    public boolean isKryptonXLanguage() { return kryptonXLanguage; }
+    public void setKryptonXLanguage(boolean v) { kryptonXLanguage = v; }
+    public String getKryptonXRuntimeBackend() { return kryptonXRuntimeBackend; }
+    public void setKryptonXRuntimeBackend(String v) { kryptonXRuntimeBackend = v; }
+    public boolean isKryptonXCryptography() { return kryptonXCryptography; }
+    public void setKryptonXCryptography(boolean v) { kryptonXCryptography = v; }
+    public String getKryptonXAlgorithmProfile() { return kryptonXAlgorithmProfile; }
+    public void setKryptonXAlgorithmProfile(String v) { kryptonXAlgorithmProfile = v; }
+    public boolean isKryptonXDistributedKey() { return kryptonXDistributedKey; }
+    public void setKryptonXDistributedKey(boolean v) { kryptonXDistributedKey = v; }
+    public String getKryptonXDistributedKeyMode() { return kryptonXDistributedKeyMode; }
+    public void setKryptonXDistributedKeyMode(String v) { kryptonXDistributedKeyMode = v; }
+    public boolean isKryptonXAuthorization() { return kryptonXAuthorization; }
+    public void setKryptonXAuthorization(boolean v) { kryptonXAuthorization = v; }
+    public boolean isKryptonXLeakage() { return kryptonXLeakage; }
+    public void setKryptonXLeakage(boolean v) { kryptonXLeakage = v; }
+    public boolean isKryptonXFormalVerification() { return kryptonXFormalVerification; }
+    public void setKryptonXFormalVerification(boolean v) { kryptonXFormalVerification = v; }
+    public boolean isKryptonXHardwareValidation() { return kryptonXHardwareValidation; }
+    public void setKryptonXHardwareValidation(boolean v) { kryptonXHardwareValidation = v; }
+    public boolean isKryptonXCompatibilityStrict() { return kryptonXCompatibilityStrict; }
+    public void setKryptonXCompatibilityStrict(boolean v) { kryptonXCompatibilityStrict = v; }
     public boolean isTypeConfusion() { return typeConfusionStrength > 0; }
     public int getParallelThreads() { return parallelThreads; }
     public void setParallelThreads(int v) { parallelThreads = Math.max(0, v); }
@@ -985,7 +1060,9 @@ public final class ProtectionConfig {
     public Set<String> getNativeEligiblePrefixes() { return nativeEligiblePrefixes; }
     public Set<String> getNativeExcludePrefixes() { return nativeExcludePrefixes; }
     public Set<String> getVmpExcludePrefixes() { return vmpExcludePrefixes; }
+    public Set<String> getVmpIncludePrefixes() { return vmpIncludePrefixes; }
     public Set<String> getJnicExcludePrefixes() { return jnicExcludePrefixes; }
+    public Set<String> getJnicIncludePrefixes() { return jnicIncludePrefixes; }
     /** Returns {@code true} if JNIC/VMP must not convert the given class. */
     public boolean isExcludedFromNative(String internalName) {
         if (internalName == null || nativeExcludePrefixes.isEmpty()) return false;
@@ -1043,21 +1120,28 @@ public final class ProtectionConfig {
      *  (honours the shared whitelist and the VMP-only exclusion list). */
     public boolean isVmpEligible(String internalName) {
         if (isExcludedFromVmp(internalName)) return false;
-        if (nativeEligiblePrefixes.isEmpty()) return true;
-        String dotted = internalName.replace('/', '.');
-        for (String p : nativeEligiblePrefixes) {
-            if (p == null || p.isEmpty()) continue;
-            if (dotted.startsWith(p) || internalName.startsWith(p)) return true;
+        if (!vmpIncludePrefixes.isEmpty()) {
+            return matchesPrefix(vmpIncludePrefixes, internalName);
         }
-        return false;
+        if (nativeEligiblePrefixes.isEmpty()) return true;
+        return matchesPrefix(nativeEligiblePrefixes, internalName);
     }
     /** Returns {@code true} if the class may be considered for JNIC auto-selection
      *  (honours the shared whitelist and the JNIC-only exclusion list). */
     public boolean isJnicEligible(String internalName) {
         if (isExcludedFromJnic(internalName)) return false;
+        if (!jnicIncludePrefixes.isEmpty()) {
+            return matchesPrefix(jnicIncludePrefixes, internalName);
+        }
         if (nativeEligiblePrefixes.isEmpty()) return true;
+        return matchesPrefix(nativeEligiblePrefixes, internalName);
+    }
+
+    /** Dotted-or-internal prefix match against a configured prefix set. */
+    private static boolean matchesPrefix(Set<String> prefixes, String internalName) {
+        if (internalName == null) return false;
         String dotted = internalName.replace('/', '.');
-        for (String p : nativeEligiblePrefixes) {
+        for (String p : prefixes) {
             if (p == null || p.isEmpty()) continue;
             if (dotted.startsWith(p) || internalName.startsWith(p)) return true;
         }
@@ -1160,6 +1244,10 @@ public final class ProtectionConfig {
     public void setFixedXorKey(boolean v) { fixedXorKey = v; }
     public boolean isRollbackToOriginalBytes() { return rollbackToOriginalBytes; }
     public void setRollbackToOriginalBytes(boolean v) { rollbackToOriginalBytes = v; }
+    public boolean isVerifyDump() { return verifyDump; }
+    public void setVerifyDump(boolean v) { verifyDump = v; }
+    public int getPackThreads() { return packThreads; }
+    public void setPackThreads(int v) { packThreads = v; }
     public Set<String> getKeepAttributes() { return keepAttributes; }
     public boolean isAutoKeepRules() { return autoKeepRules; }
     public void setAutoKeepRules(boolean v) { autoKeepRules = v; }
@@ -1225,8 +1313,10 @@ public final class ProtectionConfig {
         c.nativeEligiblePrefixes.addAll(nativeEligiblePrefixes);
         c.nativeExcludePrefixes.addAll(nativeExcludePrefixes);
         c.vmpExcludePrefixes.addAll(vmpExcludePrefixes);
+        c.vmpIncludePrefixes.addAll(vmpIncludePrefixes);
         c.bodyProtectExcludePrefixes.addAll(bodyProtectExcludePrefixes);
         c.jnicExcludePrefixes.addAll(jnicExcludePrefixes);
+        c.jnicIncludePrefixes.addAll(jnicIncludePrefixes);
         c.cc = cc;
         c.protectNativeLibs = protectNativeLibs;
         c.nativeSrox = nativeSrox;
@@ -1253,6 +1343,8 @@ public final class ProtectionConfig {
         c.renamePackages = renamePackages;
         c.fixedXorKey = fixedXorKey;
         c.rollbackToOriginalBytes = rollbackToOriginalBytes;
+        c.verifyDump = verifyDump;
+        c.packThreads = packThreads;
         c.keepAttributes.addAll(keepAttributes);
         c.autoKeepRules = autoKeepRules;
         c.quiet = quiet;
@@ -1355,7 +1447,15 @@ public final class ProtectionConfig {
                 + ", stackAdapt=" + modernStackAdapt
                 + ", libPrefixes=" + libraryClassifier.getLibraryPrefixes().size()
                 + ", userPrefixes=" + libraryClassifier.getUserPrefixes().size()
-                + ", keepAttrs=" + keepAttributes + "}";
+                + ", keepAttrs=" + keepAttributes
+                + ", kx=" + kryptonXEnabled + "(" + kryptonXMode
+                + ",grain=" + kryptonXGrain + ",lang=" + kryptonXLanguage
+                + ",crypto=" + kryptonXCryptography + "/" + kryptonXAlgorithmProfile
+                + ",dkg=" + kryptonXDistributedKey + "/" + kryptonXDistributedKeyMode
+                + ",authz=" + kryptonXAuthorization + ",leakage=" + kryptonXLeakage
+                + ",formal=" + kryptonXFormalVerification
+                + ",hardware=" + kryptonXHardwareValidation
+                + ",strict=" + kryptonXCompatibilityStrict + ")}";
     }
 
     // === One-shot "everything at maximum strength" preset (全开·可开关) ===

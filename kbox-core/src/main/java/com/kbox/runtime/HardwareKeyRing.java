@@ -6,8 +6,9 @@ import java.security.MessageDigest;
 /**
  * L0 / Zero-Vortex: {@code HardwareKeyRing}.
  *
- * <p>Derives 256-bit subkeys by HKDF-SHA256 from a single <b>portable</b>
- * seed (see {@link #PORTABLE_SEED}):
+ * <p>Derives 256-bit subkeys by HKDF-SHA256 from a per-build <b>portable</b>
+ * seed (embedded in the protected product; {@link #PORTABLE_SEED} is only a
+ * fallback for contexts without an injected seed):
  *
  * <pre>
  *   classKey  -> encrypts on-disk / in-memory class bodies
@@ -54,17 +55,17 @@ public final class HardwareKeyRing {
     //  Public API
     // ------------------------------------------------------------------
 
-    /** 256-bit key for class-body encryption (stable per machine). */
-    public static byte[] classKey()   { return hkdf(stableMachineFeed(), "kbox:class",   KEY_LEN); }
+    /** 256-bit key for class-body encryption (stable per protected product). */
+    public static byte[] classKey()   { return hkdf(stableProductFeed(), "kbox:class",   KEY_LEN); }
 
-    /** 256-bit key for VM instruction-stream encryption (stable per machine). */
+    /** 256-bit key for VM instruction-stream encryption (stable per protected product). */
     public static byte[] streamKey()  { return hkdf(feed(), "kbox:stream",  KEY_LEN); }
 
-    /** 256-bit key for watermark slots (stable per machine). */
+    /** 256-bit key for watermark slots (stable per protected product). */
     public static byte[] wmKey()      { return hkdf(feed(), "kbox:wm",      KEY_LEN); }
 
     /**
-     * 256-bit per-launch key. Derived from the stable machine feed plus a
+     * 256-bit per-launch key. Derived from the stable product feed plus a
      * per-JVM salt (startup nanos + OS-level entropy), so it differs between
      * runs while staying re-derivable inside a single process. Used to re-seed
      * the rolling decode window and to re-encrypt tables at interpreter
@@ -80,37 +81,26 @@ public final class HardwareKeyRing {
         return hkdf(feed(), "kbox:eph:" + Long.toHexString(nanosSalt()) + ":" + hex(eph), KEY_LEN);
     }
 
-    /** 32-byte machine fingerprint = SHA-256 of the stable factor feed.
-     *  Used by the license verifier for device-binding comparison.
-     *  <p>Hardware binding removed (2026-09-05): the seed is portable, so the
-     *  same key is produced on every host. A protected jar therefore runs on
-     *  any machine, not just the build host. */
+    /** 32-byte product fingerprint = SHA-256 of the per-build portable seed.
+     *  A license may bind to this protected build, but it is not a device
+     *  fingerprint: the same product and license work on any host. */
     public static byte[] fingerprint() {
-        return sha256(stableMachineFeed());
+        return sha256(stableProductFeed());
     }
 
     // ------------------------------------------------------------------
     //  Portable seed (hardware binding removed)
     // ------------------------------------------------------------------
-    // Originally the factor feed was built from machine hardware (MAC, wmic/DMI
-    // serials, boot-disk identity). That bound every protected product to the
-    // build host: blobs opened only on a machine whose hardware recomputed the
-    // same feed. Since obfuscators run in the build JVM and products run in the
-    // run JVM, the two MUST agree even though no portable seed is injected yet,
-    // so the feed is now a FIXED portable constant — identical across processes,
-    // threads and machines. Build-time randomized-seed injection (per-build
-    // portability) is a follow-up (Packager must thread the seed through the
-    // blob contract); the constant form keeps build↔run agreement guaranteed.
+    // The former machine-derived feed made build-time encryption disagree with
+    // runtime decryption on another host. The pipeline now injects a fresh seed
+    // per build and the packager embeds it in the product; the masked constant
+    // below is only the fallback when no product seed is available.
     private static final byte[] PORTABLE_SEED =
             uncoverSeed();
 
-    // The portable seed is NOT stored as a readable string constant in the class
-    // constant pool: an attacker reversing <clinit> would otherwise read the seed
-    // bytes verbatim and trivially re-derive every blob key (route ① cost=low,
-    // guaranteed same-host hit). Instead the bytes are split across two constant
-    // pools XOR-masked against fixed key material and reassembled at first use, so
-    // no contiguous seed string survives a decompile/constant-pool scan. Build↔run
-    // are unaffected (the reassembly is deterministic in both JVMs).
+    // The fallback seed is split and XOR-masked to avoid a contiguous literal in
+    // the class constant pool. Normal protected builds embed their per-build seed
+    // in the product, so this masking is not an external key-keeping boundary.
     private static byte[] uncoverSeed() {
         // Masked split halves; XOR of the two halves reconstructs the seed bytes.
         byte[] a = {
@@ -153,6 +143,11 @@ public final class HardwareKeyRing {
         return bs == null ? null : bs.clone();
     }
 
+    /** Build-host lifecycle only: unlike attachBuildSeed, null clears the slot. */
+    public static void restoreBuildSeed(byte[] seed) {
+        _buildSeed = seed == null ? null : seed.clone();
+    }
+
     /** Current factor feed. Priority: build-injected seed > product resource →
      *  masked static fallback. Deterministic in both the build and the run JVM
      *  (both see the same effective seed), so blob build↔run agreement holds. */
@@ -188,8 +183,8 @@ public final class HardwareKeyRing {
         }
     }
 
-    /** Deterministic, subprocess-free, machine-INDEPENDENT factor feed. */
-    private static byte[] stableMachineFeed() {
+    /** Deterministic, subprocess-free factor feed for the protected product. */
+    private static byte[] stableProductFeed() {
         return effectiveSeed();
     }
 
@@ -203,7 +198,7 @@ public final class HardwareKeyRing {
     // re-derive the same master from the product itself; the envelope's purpose is
     // to keep K out of the constant pool (replacing the old bare long $vmpkey),
     // NOT to bind to a machine. (KBX-NAT-15: this section previously claimed a
-    // hardware-bound envelope.)
+    // product-bound envelope.)
 
     /** Fixed domain-separation salt; must be byte-identical on build & run JVMs.
      *  XOR-masked so no readable "KBox-VMP-KeyWrap-v1" string rests in the constant pool. */
@@ -212,11 +207,11 @@ public final class HardwareKeyRing {
             new byte[]{0x1D,0x7C,0x19,0x08,0x57,0x06,0x39,0x5B});
 
     /** Portable master for VMP key wrapping (identical on every host).
-     *  <p>Derived from the constant {@link #stableMachineFeed()} so the
+     *  <p>Derived from the product seed {@link #stableProductFeed()} so the
      *  protect-time wrap and run-time unwrap — possibly seconds/minutes apart —
      *  always agree, on any machine. */
     public static byte[] vmpMaster() {
-        return hkdfPreferred(sha256(stableMachineFeed()), VMP_SALT, "kbox.master", KEY_LEN);
+        return hkdfPreferred(sha256(stableProductFeed()), VMP_SALT, "kbox.master", KEY_LEN);
     }
 
     /** AES-256-GCM wrap of {@code data} under {@code key32}. Output = IV||ciphertext||tag.
@@ -348,17 +343,13 @@ public final class HardwareKeyRing {
     }
 
     // ------------------------------------------------------------------
-    //  Stable machine feed
+    //  Stable product feed
     // ------------------------------------------------------------------
 
     /**
-     * Deterministic per-host byte feed (best effort, silent on failure).
-     * Order is fixed; missing sources are simply skipped so the digest stays
-     * stable on machines lacking a given source.
-     * <p>Hardware binding removed: this returns the same portable seed as
-     * {@link #stableMachineFeed()}. {@code streamKey}/{@code wmKey}/{@code
-     * appKey} must agree between the build JVM and the run JVM, and now do so
-     * on every host. */
+     * Returns the per-build portable seed (or its masked fallback). The seed
+     * embedded in a protected product makes build-time and runtime derivation
+     * agree on every host. */
     private static byte[] feed() {
         return effectiveSeed();
     }

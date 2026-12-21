@@ -1,6 +1,6 @@
-# NextGen20261220 鈥?JDK / OS COMPATIBILITY MATRIX
+# NextGen20261220 - JDK / OS COMPATIBILITY MATRIX
 
-Generated: 2026-12-22 01:00:17
+Generated: 2026-12-22 01:13:08
 Build JDK: `C:\Program Files\Java\jdk-21`; protected artifact: `dist\NextGen20261220\compat-matrix\work\protected.jar`
 
 | JDK | Baseline | Protected | Path / detail |

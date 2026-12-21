@@ -116,7 +116,7 @@ $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 $json = [pscustomobject]@{ tool = "kbox-compat-matrix"; generatedAt = $stamp; buildJdk = $buildJdkDir; jar = $Jar; pass = $pass; fail = $fail; blocked = $blocked; rows = $rows } | ConvertTo-Json -Depth 6
 [System.IO.File]::WriteAllText((Join-Path $OutDir "compat-matrix.json"), $json, (New-Object System.Text.UTF8Encoding($false)))
 $md = New-Object System.Text.StringBuilder
-[void]$md.AppendLine("# NextGen20261220 — JDK / OS COMPATIBILITY MATRIX`n")
+[void]$md.AppendLine("# NextGen20261220 - JDK / OS COMPATIBILITY MATRIX`n")
 [void]$md.AppendLine("Generated: $stamp")
 [void]$md.AppendLine("Build JDK: ``$($buildJdkDir)``; protected artifact: ``$outJar```n")
 [void]$md.AppendLine("| JDK | Baseline | Protected | Path / detail |")

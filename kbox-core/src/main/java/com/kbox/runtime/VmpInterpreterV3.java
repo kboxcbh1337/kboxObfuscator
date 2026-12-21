@@ -76,9 +76,10 @@ public final class VmpInterpreterV3 {
             DCMPL = 0x6E, DCMPG = 0x6F;
     private static final int GETSTATIC = 0x70, PUTSTATIC = 0x71, GETFIELD = 0x72,
             PUTFIELD = 0x73, INVOKEVIRTUAL = 0x74, INVOKESPECIAL = 0x75, INVOKESTATIC = 0x76,
-            INVOKEINTERFACE = 0x77, NEWARRAY = 0x79, ANEWARRAY = 0x7A,
+            INVOKEINTERFACE = 0x77, INVOKEDYNAMIC = 0x78, NEWARRAY = 0x79, ANEWARRAY = 0x7A,
             ARRAYLENGTH = 0x7B, CHECKCAST = 0x7C, INSTANCEOF = 0x7D,
             NEWARRAY_DIM2 = 0x7E;
+    private static final int NEW = 0xC0, CONSTRUCTOR = 0xC1;
     private static final int AALOAD = 0x80, AASTORE = 0x81, BALOAD = 0x82, BASTORE = 0x83,
             CALOAD = 0x84, CASTORE = 0x85, SALOAD = 0x86, SASTORE = 0x87,
             IALOAD = 0x88, IASTORE = 0x89, LALOAD = 0x8A, LASTORE = 0x8B,
@@ -388,7 +389,49 @@ public final class VmpInterpreterV3 {
                             rf.field.set(obj, v);
                             break;
                         }
-                        case INVOKEVIRTUAL: case INVOKEINTERFACE: case INVOKESTATIC: case INVOKESPECIAL: {
+                        case INVOKEDYNAMIC: {
+                            if (srcA != 0) throw new Fault("V3 INVOKEDYNAMIC receiver must be zero");
+                            String encoded = p.cp[imm].substring(2);
+                            String meta;
+                            try {
+                                meta = new String(java.util.Base64.getDecoder().decode(encoded),
+                                        java.nio.charset.StandardCharsets.UTF_8);
+                            } catch (IllegalArgumentException e) {
+                                throw new Fault("V3 INVOKEDYNAMIC metadata invalid");
+                            }
+                            String[] fields = meta.split("\u001f", -1);
+                            if (fields.length < 10) throw new Fault("V3 INVOKEDYNAMIC metadata truncated");
+                            String siteDesc = fields[6];
+                            int[] sorts = parseMethodDescriptor(siteDesc);
+                            int argc = sorts.length - 1;
+                            Object[] callArgs = new Object[argc];
+                            int off = 0;
+                            for (int i = 0; i < argc; i++) {
+                                int sort = sorts[i];
+                                int r0 = srcB + off;
+                                switch (sort) {
+                                    case 1: callArgs[i] = r.requireInt(r0) != 0; off++; break;
+                                    case 2: callArgs[i] = (char) r.requireInt(r0); off++; break;
+                                    case 3: callArgs[i] = (byte) r.requireInt(r0); off++; break;
+                                    case 4: callArgs[i] = (short) r.requireInt(r0); off++; break;
+                                    case 5: callArgs[i] = r.requireInt(r0); off++; break;
+                                    case 6: callArgs[i] = r.requireFloat(r0); off++; break;
+                                    case 7: callArgs[i] = r.requireLong(r0); off += 2; break;
+                                    case 8: callArgs[i] = r.requireDouble(r0); off += 2; break;
+                                    default: callArgs[i] = r.requireRef(r0); off++; break;
+                                }
+                            }
+                            if (off != aux) throw new Fault("V3 INVOKEDYNAMIC argument width mismatch");
+                            Object result;
+                            try {
+                                result = com.kbox.runtime.JnicIndy.invoke(meta, callArgs);
+                            } catch (InvocationTargetException ite) {
+                                throw ite.getTargetException();
+                            }
+                            int ret = sorts[argc];
+                            if (ret != 0) writeBySort(r, dst, ret, result);
+                            break;
+                        }                        case INVOKEVIRTUAL: case INVOKEINTERFACE: case INVOKESTATIC: case INVOKESPECIAL: {
                             String spec = p.cp[imm].substring(2);
                             if (op == INVOKEVIRTUAL && spec.startsWith("[")) {
                                 invokeArrayClone(r, dst, srcA, spec, aux);
@@ -423,6 +466,39 @@ public final class VmpInterpreterV3 {
                             }
                             if (mr.method.getReturnType() != void.class) {
                                 writeReflect(r, dst, mr.method.getReturnType(), result);
+                            }
+                            break;
+                        }
+                        case NEW: {
+                            Class<?> target = resolveClassRef(p, imm, loader);
+                            // JVM NEW triggers class initialization before any
+                            // constructor arguments are evaluated. Preserve that
+                            // observable <clinit> ordering here.
+                            initialize(target);
+                            // The JVM verifier guarantees a NEW object is passed to a
+                            // matching <init> before use. Capture its class in an
+                            // allocation token; CONSTRUCTOR materializes it exactly once.
+                            r.setRef(dst, new V3Alloc(target));
+                            break;
+                        }
+                        case CONSTRUCTOR: {
+                            SemanticConstructor c = resolveConstructor(p, imm, loader);
+                            Object[] callArgs = readConstructorArgs(r, c.parameterTypes, srcB, aux);
+                            Object placeholder = r.requireRef(srcA);
+                            if (placeholder == null) throw new Fault("V3 constructor placeholder null");
+                            if (!(placeholder instanceof V3Alloc)) throw new Fault("V3 constructor receiver is not NEW token");
+                            V3Alloc alloc = (V3Alloc) placeholder;
+                            if (!alloc.type.getName().equals(c.ownerInternalName.replace('/', '.'))) {
+                                throw new Fault("V3 constructor receiver type mismatch");
+                            }
+                            Object created;
+                            try {
+                                created = c.ctor.newInstance(callArgs);
+                            } catch (InvocationTargetException ite) {
+                                throw unwrap(ite);
+                            }
+                            if (r.replaceRefs(placeholder, created) == 0) {
+                                throw new Fault("V3 constructor produced no materialized receiver");
                             }
                             break;
                         }
@@ -692,6 +768,13 @@ public final class VmpInterpreterV3 {
         private void clearSlot(int reg) {
             tags[reg] = TAG_NONE; raw[reg] = 0L; refs[reg] = null;
         }
+        int replaceRefs(Object from, Object to) {
+            int count = 0;
+            for (int i = 0; i < tags.length; i++) {
+                if (tags[i] == TAG_REF && refs[i] == from) { refs[i] = to; count++; }
+            }
+            return count;
+        }
         void setInt(int reg, int value) {
             check(reg); clearSlot(reg); tags[reg] = TAG_INT; raw[reg] = value;
         }
@@ -811,7 +894,10 @@ public final class VmpInterpreterV3 {
     private static final class MethodRef {
         final Class<?> owner;
         final Method method;
-        MethodRef(Class<?> owner, Method method) { this.owner = owner; this.method = method; }
+        final java.lang.reflect.Constructor<?> constructor;
+        MethodRef(Class<?> owner, Method method) { this.owner = owner; this.method = method; this.constructor = null; }
+        MethodRef(Class<?> owner, java.lang.reflect.Constructor<?> constructor) { this.owner = owner; this.method = null; this.constructor = constructor; }
+        Class<?>[] getParameterTypes() { return method != null ? method.getParameterTypes() : constructor.getParameterTypes(); }
     }
 
     private static final class CompiledV3 {
@@ -931,6 +1017,7 @@ public final class VmpInterpreterV3 {
             if (kind == 1) p.cp[i] = "S:" + s;
             else if (kind == 2) p.cp[i] = "C:" + s;
             else if (kind == 3) p.cp[i] = "M:" + s;
+            else if (kind == 4) p.cp[i] = "I:" + s;
             else throw new Fault("V3 CP kind invalid at index " + i);
             if (kind != 1) validateCpPayload(kind, s, i);
         }
@@ -980,6 +1067,17 @@ public final class VmpInterpreterV3 {
     private static void validateCpPayload(int kind, String s, int index) {
         if (kind == 2) {
             if (!validInternalNameOrDescriptor(s)) throw new Fault("V3 class CP invalid at index " + index);
+            return;
+        }
+        if (kind == 4) {
+            try {
+                String meta = new String(java.util.Base64.getDecoder().decode(s),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                String[] f = meta.split("\u001f", -1);
+                if (f.length < 10) throw new Fault("V3 indy metadata truncated at index " + index);
+            } catch (IllegalArgumentException e) {
+                throw new Fault("V3 indy metadata base64 invalid at index " + index);
+            }
             return;
         }
         String[] q = s.split("\u0000", -1);
@@ -1190,7 +1288,36 @@ public final class VmpInterpreterV3 {
                 mustBeZero(i, "PUTFIELD unused operand", dst, aux);
                 return;
             }
-            case INVOKEVIRTUAL: case INVOKESTATIC: case INVOKEINTERFACE: case INVOKESPECIAL: {
+            case INVOKEDYNAMIC: {
+                if (srcA != 0) throw new Fault("V3 INVOKEDYNAMIC receiver must be zero at record " + i);
+                cp(m, p, imm, 'I', i, "INVOKEDYNAMIC metadata");
+                // Decode and validate site descriptor/length without executing it.
+                String encoded = p.cp[imm].substring(2);
+                String meta;
+                try {
+                    meta = new String(java.util.Base64.getDecoder().decode(encoded),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException e) {
+                    throw new Fault("V3 INVOKEDYNAMIC base64 invalid at record " + i);
+                }
+                String[] fields = meta.split("\u001f", -1);
+                if (fields.length < 10) throw new Fault("V3 INVOKEDYNAMIC metadata truncated at record " + i);
+                String siteDesc = fields[6];
+                int[] sorts = parseMethodDescriptor(siteDesc);
+                int slots = 0;
+                for (int k = 0; k < sorts.length - 1; k++) slots += (sorts[k] == 7 || sorts[k] == 8) ? 2 : 1;
+                if (slots != aux) throw new Fault("V3 INVOKEDYNAMIC aux width mismatch at record " + i);
+                if (aux == 0) zero(i, "INVOKEDYNAMIC base with no args", srcB);
+                else {
+                    reg(srcB, m, i);
+                    if ((long) srcB + aux > m.registerCount) throw new Fault("V3 INVOKEDYNAMIC arg overflow at record " + i);
+                }
+                int ret = sorts[sorts.length - 1];
+                if (ret == 0) zero(i, "void INVOKEDYNAMIC dst", dst);
+                else if (ret == 7 || ret == 8) wideReg(dst, m, i);
+                else reg(dst, m, i);
+                return;
+            }            case INVOKEVIRTUAL: case INVOKESTATIC: case INVOKEINTERFACE: case INVOKESPECIAL: {
                 String[] q = memberParts(p, imm, i);
                 String desc = q[2];
                 if (!desc.startsWith("(")) throw new Fault("V3 INVOKE references non-method CP at record " + i);
@@ -1218,6 +1345,22 @@ public final class VmpInterpreterV3 {
                 else reg(dst, m, i);
                 return;
             }
+            case NEW:
+                reg(dst, m, i);
+                cp(m, p, imm, 'C', i, "NEW class");
+                mustBeZero(i, "NEW unused operand", srcA, srcB, aux);
+                return;
+            case CONSTRUCTOR:
+                zero(i, "CONSTRUCTOR dst", dst);
+                reg(srcA, m, i);
+                cp(m, p, imm, 'M', i, "CONSTRUCTOR");
+                if (aux == 0) {
+                    zero(i, "CONSTRUCTOR arg base", srcB);
+                } else {
+                    reg(srcB, m, i);
+                    if ((long) srcB + aux > m.registerCount) throw new Fault("V3 CONSTRUCTOR arg overflow at record " + i);
+                }
+                return;
             case NEWARRAY:
                 reg(dst, m, i); reg(srcA, m, i);
                 if (imm < 4 || imm > 11) throw new Fault("V3 NEWARRAY type invalid at record " + i);
@@ -1484,7 +1627,9 @@ public final class VmpInterpreterV3 {
     }
 
     private static void initialize(Class<?> c) throws Throwable {
-        Class.forName(c.getName(), true, c.getClassLoader());
+        ClassLoader cl = c.getClassLoader();
+        if (cl == null) cl = ClassLoader.getSystemClassLoader();
+        Class.forName(c.getName(), true, cl);
     }
 
     private static ResolvedField resolveField(Program p, int idx, ClassLoader loader) {
@@ -1574,6 +1719,57 @@ public final class VmpInterpreterV3 {
         }
     }
 
+    private static final class V3Alloc {
+        final Class<?> type;
+        V3Alloc(Class<?> type) { this.type = type; }
+    }
+
+    private static final class SemanticConstructor {
+        final Class<?> owner;
+        final String ownerInternalName;
+        final java.lang.reflect.Constructor<?> ctor;
+        final Class<?>[] parameterTypes;
+        SemanticConstructor(Class<?> owner, String ownerInternalName,
+                            java.lang.reflect.Constructor<?> ctor) {
+            this.owner = owner;
+            this.ownerInternalName = ownerInternalName;
+            this.ctor = ctor;
+            this.parameterTypes = ctor.getParameterTypes();
+        }
+    }
+
+    private static SemanticConstructor resolveConstructor(Program p, int idx, ClassLoader loader) {
+        String[] q = p.cp[idx].substring(2).split("\u0000", -1);
+        if (q.length != 3 || !"<init>".equals(q[1])) throw new Fault("V3 constructor CP invalid");
+        Class<?> owner = loadClass(q[0], loader, p);
+        for (java.lang.reflect.Constructor<?> c : owner.getDeclaredConstructors()) {
+            if (descriptorOfConstructor(c).equals(q[2])) {
+                try { c.setAccessible(true); }
+                catch (Throwable t) { throw new Fault("V3 inaccessible constructor " + q[0] + ": " + t.getClass().getSimpleName()); }
+                return new SemanticConstructor(owner, q[0], c);
+            }
+        }
+        throw new Fault("V3 constructor not found: " + q[0] + ".<init>" + q[2]);
+    }
+
+    private static Object[] readConstructorArgs(Regs r, Class<?>[] parameterTypes,
+                                                int baseReg, int aux) {
+        Object[] callArgs = new Object[parameterTypes.length];
+        int off = 0;
+        for (int k = 0; k < parameterTypes.length; k++) {
+            callArgs[k] = toField(parameterTypes[k],
+                    readForClass(r, baseReg + off, parameterTypes[k]));
+            off += catOf(parameterTypes[k]);
+        }
+        if (off != aux) throw new Fault("V3 constructor argument width mismatch");
+        return callArgs;
+    }
+
+    private static String descriptorOfConstructor(java.lang.reflect.Constructor<?> c) {
+        StringBuilder sb = new StringBuilder("(");
+        for (Class<?> t : c.getParameterTypes()) sb.append(descriptorOf(t));
+        return sb.append(")V").toString();
+    }
     private static MethodRef resolveCall(Program p, int idx, ClassLoader loader) {
         String[] q = p.cp[idx].substring(2).split("\u0000", -1);
         if (q.length != 3) throw new Fault("V3 call CP invalid");
@@ -1645,6 +1841,19 @@ public final class VmpInterpreterV3 {
         return r.requireRef(reg);
     }
 
+    private static void writeBySort(Regs r, int reg, int sort, Object value) {
+        switch (sort) {
+            case 1: r.setInt(reg, value != null && ((Boolean) value) ? 1 : 0); return;
+            case 2: r.setInt(reg, value != null ? (int) ((Character) value).charValue() : 0); return;
+            case 3: r.setInt(reg, value != null ? (int) ((Byte) value).byteValue() : 0); return;
+            case 4: r.setInt(reg, value != null ? (int) ((Short) value).shortValue() : 0); return;
+            case 5: r.setInt(reg, value != null ? ((Number) value).intValue() : 0); return;
+            case 6: r.setFloat(reg, value != null ? ((Number) value).floatValue() : 0f); return;
+            case 7: r.setLong(reg, value != null ? ((Number) value).longValue() : 0L); return;
+            case 8: r.setDouble(reg, value != null ? ((Number) value).doubleValue() : 0d); return;
+            default: r.setRef(reg, value); return;
+        }
+    }
     private static void writeReflect(Regs r, int reg, Class<?> type, Object value) {
         if (type == boolean.class) { r.setInt(reg, value == null ? 0 : (((Boolean) value) ? 1 : 0)); return; }
         if (type == byte.class) { r.setInt(reg, value == null ? 0 : ((Byte) value).intValue()); return; }

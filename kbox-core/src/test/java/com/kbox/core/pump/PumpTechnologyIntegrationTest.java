@@ -100,9 +100,11 @@ public class PumpTechnologyIntegrationTest {
         cfg.setPumpSra(true);
         cfg.setPumpAcf(true);
         cfg.setPumpBdi(true);
+        cfg.setPumpSare(true);
+        cfg.setPumpGraphOptimize(true);
         Path work = Files.createTempDirectory("kbox-pump-run-");
         PumpTechnologyEngine.Result r = PumpTechnologyEngine.run(g, cfg, work);
-        assertEquals(14, r.entries.size());
+        assertEquals(15, r.entries.size());
         assertTrue("at least one real transform must record changes", r.hasChanges());
         assertTrue(Files.exists(work.resolve("pump-technology-report.txt")));
         assertTrue(Files.exists(work.resolve("pump-analysis-report.txt")));

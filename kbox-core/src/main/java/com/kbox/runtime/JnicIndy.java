@@ -163,18 +163,25 @@ public final class JnicIndy {
                                               String desc, int kind, boolean itf) throws Throwable {
         Class<?> cls = Class.forName(owner.replace('/', '.'), false,
                 Thread.currentThread().getContextClassLoader());
-        MethodType mt = MethodType.fromMethodDescriptorString(desc, SELF.getClassLoader());
+        boolean fieldKind = (kind >= 1 && kind <= 4);
         boolean instance = (kind == 5 || kind == 7 || kind == 9);
+        // ASM Handle desc is a FIELD descriptor for getter/setter (kind 1..4),
+        // and a METHOD descriptor for method/constructor handles. Parsing a field
+        // descriptor as MethodType throws "not a method descriptor" (e.g. "I").
+        if (fieldKind) {
+            Class<?> fieldType = fieldDescriptorType(desc);
+            if (kind == 1) return lk.findGetter(cls, name, fieldType);
+            if (kind == 2) return lk.findStaticGetter(cls, name, fieldType);
+            if (kind == 3) return lk.findSetter(cls, name, fieldType);
+            return lk.findStaticSetter(cls, name, fieldType);
+        }
+        MethodType mt = MethodType.fromMethodDescriptorString(desc, SELF.getClassLoader());
         try {
             switch (kind) {
                 case 5: case 9: return lk.findVirtual(cls, name, mt);
                 case 6: return lk.findStatic(cls, name, mt);
                 case 7: return lk.findSpecial(cls, name, mt, cls);
                 case 8: return lk.findConstructor(cls, mt.changeReturnType(void.class));
-                case 1: return lk.findGetter(cls, name, mt.returnType());
-                case 2: return lk.findStaticGetter(cls, name, mt.returnType());
-                case 3: return lk.findSetter(cls, name, mt.parameterType(0));
-                case 4: return lk.findStaticSetter(cls, name, mt.parameterType(0));
                 default: return lk.findStatic(cls, name, mt);
             }
         } catch (IllegalAccessException iae) {
@@ -188,6 +195,26 @@ public final class JnicIndy {
             if (m == null) throw iae;
             m.setAccessible(true);
             return lk.unreflect(m);
+        }
+    }
+
+    /** Resolve an ASM field descriptor (Z/B/C/S/I/J/F/D/L...;/[...) to a Class. */
+    private static Class<?> fieldDescriptorType(String desc) throws ClassNotFoundException {
+        if (desc == null || desc.isEmpty()) throw new IllegalArgumentException("empty field descriptor");
+        switch (desc.charAt(0)) {
+            case 'Z': return boolean.class;
+            case 'B': return byte.class;
+            case 'C': return char.class;
+            case 'S': return short.class;
+            case 'I': return int.class;
+            case 'J': return long.class;
+            case 'F': return float.class;
+            case 'D': return double.class;
+            case 'L': return Class.forName(desc.substring(1, desc.length() - 1).replace('/', '.'),
+                    false, Thread.currentThread().getContextClassLoader());
+            case '[': return Class.forName(desc.replace('/', '.'),
+                    false, Thread.currentThread().getContextClassLoader());
+            default: throw new IllegalArgumentException("invalid field descriptor: " + desc);
         }
     }
 

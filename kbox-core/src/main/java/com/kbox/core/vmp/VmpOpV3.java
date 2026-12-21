@@ -81,6 +81,9 @@ public final class VmpOpV3 {
     public static final int INVOKESPECIAL = 0x75;
     public static final int INVOKESTATIC = 0x76;
     public static final int INVOKEINTERFACE = 0x77;
+    public static final int INVOKEDYNAMIC = 0x78;
+    public static final int NEW = 0xC0;
+    public static final int CONSTRUCTOR = 0xC1;
     public static final int NEWARRAY = 0x79;
     public static final int ANEWARRAY = 0x7A;
     public static final int ARRAYLENGTH = 0x7B;

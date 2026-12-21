@@ -10,7 +10,8 @@
 | EOC 2.0 | UNIT_TESTED | exception-table-aware eligibility + conservative ExceptionJumpObfuscator execution on eligible methods |
 | MSC 2.0 | UNIT_TESTED | `DebugMetadataEraser` / framework-aware `AnnotationEraser`; required metadata retained |
 | MSE 2.0 | IMPLEMENTED | build seed + structure fingerprint; reproducibility/diversity reported as diagnostics |
-| CGO | UNIT_TESTED | CFG dispatcher/analysis + call/exception/metadata facts in unified report |
+| CGO | UNIT_TESTED | Whole-method witnessed-state CFG dispatcher + CFG analysis + call/exception/metadata facts in unified report (gated by `pumpTechnology.cfg.graphOptimize`) |
+| SARE | UNIT_TESTED | Self-developed mask/complement identity re-expression `((x & m) \| (x & ~m)) == x`; handler/switch/monitor safe and `COMPUTE_FRAMES` gated |
 | SCE | UNIT_TESTED (bounded) | SmtVerifier/VmpEquivalenceVerifier + differential runtime tests; arbitrary equivalence not claimed |
 | PGM | IMPLEMENTED | deterministic strategy selection from config/class/dynamic-risk facts |
 | SRA | IMPLEMENTED (bounded) | structural score/fingerprint report; no absolute strength claim |

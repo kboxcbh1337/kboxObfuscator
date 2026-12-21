@@ -21,6 +21,7 @@ public class ProtectorCliConfigCoverageTest {
         ConfigLoader.applySetting(cfg, "pumpTechnology.enabled", "true", true);
         ConfigLoader.applySetting(cfg, "pumpTechnology.semantic.spt", "true", true);
         ConfigLoader.applySetting(cfg, "pumpTechnology.structure.crc", "true", true);
+        ConfigLoader.applySetting(cfg, "pumpTechnology.evolution.sare", "true", true);
         ConfigLoader.applySetting(cfg, "controlFlowStrength", "3", true);
         assertTrue(cfg.isEnableVmp());
         assertEquals(3, cfg.getVmpIsa());
@@ -29,6 +30,7 @@ public class ProtectorCliConfigCoverageTest {
         assertTrue(cfg.isPumpEnabled());
         assertTrue(cfg.isPumpSpt());
         assertTrue(cfg.isPumpCrc());
+        assertTrue(cfg.isPumpSare());
         assertEquals(3, cfg.getControlFlowStrength());
         try {
             ConfigLoader.applySetting(cfg, "noSuchOption", "true", true);

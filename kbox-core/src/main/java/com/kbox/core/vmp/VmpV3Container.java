@@ -30,6 +30,7 @@ public final class VmpV3Container {
     private static final int KIND_STRING = 1;
     private static final int KIND_CLASS = 2;
     private static final int KIND_MEMBER = 3;
+    private static final int KIND_INDY = 4;
     private static final int MAX_RECORDS = 8_000_000;
     private static final int MAX_REGISTERS = 2_000_000;
     private static final int MAX_CP_ENTRIES = 2_000_000;
@@ -113,6 +114,8 @@ public final class VmpV3Container {
             } else if (tag == 'M') {
                 kinds[i] = KIND_MEMBER;
                 validateMember(payload, i);
+            } else if (tag == 'I') {
+                kinds[i] = KIND_INDY;
             } else {
                 throw new KBoxException("V3 container: unknown CP kind '" + tag + "' at " + i);
             }

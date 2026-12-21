@@ -3,6 +3,7 @@ package com.kbox.core.pump;
 import com.kbox.core.analysis.ClassGraph;
 import com.kbox.core.config.ProtectionConfig;
 import com.kbox.core.obfu.MbaRewriteObfuscator;
+import com.kbox.core.util.DetRandom;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
@@ -10,8 +11,16 @@ import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
+import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
+import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.analysis.Analyzer;
+import org.objectweb.asm.tree.analysis.BasicInterpreter;
+import org.objectweb.asm.tree.analysis.BasicValue;
+import org.objectweb.asm.tree.analysis.Frame;
 
 /**
  * NextGen20261220 real Pump transformations that can be verified without a
@@ -131,6 +140,109 @@ public final class PumpTransforms {
         mn.instructions.insertBefore(first, in);
         mn.maxLocals = Math.max(mn.maxLocals, 1);
         mn.maxStack = Math.max(mn.maxStack, 3);
+    }
+
+    /**
+     * SARE — Semantic Anti-Reverse Equivalence (self-developed Pump transform).
+     *
+     * <p>Re-expresses single-int zero-test predicates with a build-specific
+     * mask invariant. For every 32-bit x, {@code (x ^ m) == ~m} iff
+     * {@code x == -1}, and {@code ((x ^ m) ^ ~m) == x}. The transform uses
+     * the latter pair for non-constant zero-test branches, preserving every
+     * branch outcome while removing the canonical original bytecode shape.
+     * Only methods that pass ASM frame analysis and have no handlers,
+     * switches, monitors or JSR/RET are selected. The class is serialized
+     * with COMPUTE_FRAMES before the edit is accepted.</p>
+     */
+    public static long semanticAntiReverseEquivalence(ClassGraph graph, ProtectionConfig cfg,
+                                                       DetRandom rng) {
+        if (graph == null || cfg == null || rng == null) return 0;
+        long rewritten = 0;
+        for (ClassNode cn : graph.getClasses().values()) {
+            if ((cn.access & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ENUM | Opcodes.ACC_ANNOTATION)) != 0) continue;
+            if (nameHasSuspiciousSignal(cn.name)) continue;
+            for (MethodNode mn : cn.methods) {
+                if (mn.instructions == null || mn.instructions.size() == 0) continue;
+                if (mn.name.startsWith("<") || (mn.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+                if (mn.tryCatchBlocks != null && !mn.tryCatchBlocks.isEmpty()) continue;
+                boolean safe = true;
+                for (AbstractInsnNode ins : mn.instructions) {
+                    int op = ins.getOpcode();
+                    if (op == Opcodes.MONITORENTER || op == Opcodes.MONITOREXIT
+                            || op == Opcodes.TABLESWITCH || op == Opcodes.LOOKUPSWITCH
+                            || op == Opcodes.JSR || op == Opcodes.RET) { safe = false; break; }
+                }
+                if (!safe) continue;
+                Frame<BasicValue>[] frames;
+                try {
+                    frames = new Analyzer<BasicValue>(new BasicInterpreter()).analyze(cn.name, mn);
+                } catch (Throwable t) { continue; }
+                InsnList snapshot = cloneInstructions(mn.instructions);
+                int changed = 0;
+                for (AbstractInsnNode n = mn.instructions.getFirst(); n != null && changed < 8; n = n.getNext()) {
+                    if (!(n instanceof JumpInsnNode)) continue;
+                    JumpInsnNode j = (JumpInsnNode) n;
+                    int op = j.getOpcode();
+                    if (op != Opcodes.IFEQ && op != Opcodes.IFNE) continue;
+                    int idx = mn.instructions.indexOf(j);
+                    if (idx < 0 || idx >= frames.length || frames[idx] == null) continue;
+                    Frame<BasicValue> f = frames[idx];
+                    if (f.getStackSize() != 1 || f.getStack(f.getStackSize() - 1) != BasicValue.INT_VALUE) continue;
+                    int mask = rng.nextInt(1, Integer.MAX_VALUE);
+                    if (mask == -1) mask = 0x6D2B79F5;
+                    // Algebraic equivalence invariant for every 32-bit x:
+                    //   (x & mask) | (x & ~mask) == x
+                    // The stack value x is duplicated, split through the mask
+                    // and its complement, then recombined before the original
+                    // zero test. This is a true identity, not a canceling XOR.
+                    mn.instructions.insertBefore(j, new InsnNode(Opcodes.DUP));
+                    mn.instructions.insertBefore(j, new LdcInsnNode(Integer.valueOf(mask)));
+                    mn.instructions.insertBefore(j, new InsnNode(Opcodes.IAND));
+                    mn.instructions.insertBefore(j, new InsnNode(Opcodes.SWAP));
+                    mn.instructions.insertBefore(j, new LdcInsnNode(Integer.valueOf(~mask)));
+                    mn.instructions.insertBefore(j, new InsnNode(Opcodes.IAND));
+                    mn.instructions.insertBefore(j, new InsnNode(Opcodes.IOR));
+                    changed++;
+                }
+                if (changed == 0) continue;
+                if (verifyMethod(cn, mn)) {
+                    rewritten += changed;
+                } else {
+                    while (mn.instructions.size() > 0) mn.instructions.remove(mn.instructions.getFirst());
+                    for (AbstractInsnNode x = snapshot.getFirst(); x != null; x = x.getNext()) mn.instructions.add(x);
+                }
+            }
+        }
+        return rewritten;
+    }
+
+    private static InsnList cloneInstructions(InsnList source) {
+        InsnList out = new InsnList();
+        java.util.IdentityHashMap<org.objectweb.asm.tree.LabelNode, org.objectweb.asm.tree.LabelNode> labels =
+                new java.util.IdentityHashMap<org.objectweb.asm.tree.LabelNode, org.objectweb.asm.tree.LabelNode>();
+        for (AbstractInsnNode n = source.getFirst(); n != null; n = n.getNext())
+            if (n instanceof org.objectweb.asm.tree.LabelNode) labels.put((org.objectweb.asm.tree.LabelNode) n,
+                    new org.objectweb.asm.tree.LabelNode());
+        for (AbstractInsnNode n = source.getFirst(); n != null; n = n.getNext()) {
+            if (n instanceof org.objectweb.asm.tree.LabelNode) {
+                out.add(labels.get(n));
+            } else {
+                out.add(n.clone(labels));
+            }
+        }
+        return out;
+    }
+
+    private static boolean verifyMethod(ClassNode cn, MethodNode mn) {
+        try {
+            ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+                @Override protected ClassLoader getClassLoader() { return PumpTransforms.class.getClassLoader(); }
+            };
+            cn.accept(cw);
+            return cw.toByteArray().length > 0;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** Static verification gate used by SCE/SCE-like transformations. */

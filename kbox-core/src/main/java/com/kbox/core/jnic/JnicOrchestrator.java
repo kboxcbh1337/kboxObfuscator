@@ -183,7 +183,7 @@ public final class JnicOrchestrator {
                     continue;
                 }
                 // Check for unsupported bytecode instructions in the JNIC interpreter.
-                String unsupported = checkUnsupportedInsns(mn);
+                String unsupported = checkUnsupportedInsns(mn, isa);
                 if (unsupported != null) {
                     failures.put(key, "contains unsupported instruction: " + unsupported);
                     KBoxLog.warn(TAG, "JNIC skip " + key + ": contains " + unsupported + " (not yet supported by interpreter)");
@@ -397,16 +397,8 @@ public final class JnicOrchestrator {
         UNSUPPORTED_JNIC_OPCODES.add(Opcodes.RET);    // 0xA9
         UNSUPPORTED_JNIC_OPCODES.add(0xC8);           // GOTO_W (not in ASM Opcodes)
         UNSUPPORTED_JNIC_OPCODES.add(0xC9);           // JSR_W  (not in ASM Opcodes)
-        // INVOKEDYNAMIC: the interpreter has to leave native code, rebuild the
-        // bootstrap arguments (boxing every primitive by hand), call back into
-        // com.kbox.runtime.JnicIndy, then unbox the result. That round trip is by
-        // far the most fragile path in the C interpreter and it is NOT worth
-        // sinking: inside a 1.8.9 Forge client it produced a hard JVM crash —
-        //   EXCEPTION_ACCESS_VIOLATION reading 0x0, native frames
-        //   <injected.dll> -> jvm.dll, Java frame "<renamed>()Ljava/util/concurrent/Future;+0"
-        // with the method reached straight from a Mixin handler on the game loop.
-        // Lambda-heavy (invokedynamic) bodies stay ordinary Java instead; every
-        // other protection still applies to them.
+        // INVOKEDYNAMIC remains rejected by legacy ISA-3. ISA-4 opts in to the
+        // validated JnicIndy resolver path (see checkUnsupportedInsns below).
         UNSUPPORTED_JNIC_OPCODES.add(Opcodes.INVOKEDYNAMIC); // 0xBA
     }
 
@@ -420,18 +412,17 @@ public final class JnicOrchestrator {
      * large local indices) and the exception table — so this guard only trips
      * on the legacy JSR/RET/GOTO_W/JSR_W forms.
      *
-     * <p><b>KBX-NAT-16:</b> {@code INVOKEDYNAMIC} is <em>also rejected</em> (see
-     * the whitelist above): the {@code JnicIndy} resolver path (leaving native
-     * code, hand-boxing bootstrap arguments, calling back into Java) exists but
-     * is unreachable by design — it produced a hard JVM crash
-     * (EXCEPTION_ACCESS_VIOLATION) under a Mixin-heavy 1.8.9 Forge client.
-     * Lambda-heavy bodies stay ordinary Java; every other protection still
-     * applies to them. The JnicIndy machinery is retained dead code for a
-     * possible re-enable with end-to-end validation (audit R3: this javadoc
-     * previously advertised indy support, contradicting the whitelist).</p>
+     * <p><b>ISA matrix:</b> legacy ISA-3 conservatively rejects
+     * {@code INVOKEDYNAMIC}. ISA-4 enables the {@code JnicIndy} resolver path,
+     * including field/method/constructor handles, and is covered by
+     * {@code JnicV4EnumIndyTest}; unsupported dynamic constants and malformed
+     * sites remain explicit translation failures rather than silent
+     * fallthroughs.</p>
      */
     @SuppressWarnings("unchecked")
-    static String checkUnsupportedInsns(MethodNode mn) {
+    static String checkUnsupportedInsns(MethodNode mn) { return checkUnsupportedInsns(mn, 3); }
+
+    static String checkUnsupportedInsns(MethodNode mn, int isa) {
         if ("<init>".equals(mn.name) || "<clinit>".equals(mn.name)) {
             return "constructor/class initializer";
         }
@@ -442,6 +433,8 @@ public final class JnicOrchestrator {
             int op = insn.getOpcode();
             if (op < 0) continue; // labels / frames / line numbers
             if (UNSUPPORTED_JNIC_OPCODES.contains(op)) {
+                // ISA-4 uses the JnicIndy resolver path; legacy ISA-3 keeps the conservative guard.
+                if (op == Opcodes.INVOKEDYNAMIC && isa == 4) continue;
                 return opcodeName(op);
             }
             // LDC of MethodType (asm Type, sort METHOD), MethodHandle (asm Handle)

@@ -39,6 +39,66 @@ public class PumpTransformTest {
         assertTrue(PumpTransforms.verifyClass(cn).ok);
     }
 
+    private static byte[] compileBranchFixture() throws Exception {
+        String src = "public class BranchFixture {"
+                + "public static boolean isZero(int x){ return x == 0; }"
+                + "public static boolean isNonZero(int x){ return x != 0; }"
+                + "}";
+        Path tmp = Files.createTempDirectory("kbox-sare-");
+        Path f = tmp.resolve("BranchFixture.java");
+        Files.write(f, src.getBytes("UTF-8"));
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-d", tmp.toString(), f.toString()));
+        return Files.readAllBytes(tmp.resolve("BranchFixture.class"));
+    }
+
+    private static ClassGraph branchGraph() throws Exception {
+        byte[] b = compileBranchFixture();
+        ClassNode cn = new ClassNode(); new ClassReader(b).accept(cn, 0);
+        ClassGraph g = new ClassGraph(); g.addClass(cn.name, cn, b); return g;
+    }
+
+    private static Class<?> load(String name, byte[] bytes) {
+        return new ClassLoader(PumpTransformTest.class.getClassLoader()) {
+            Class<?> define() { return defineClass(name, bytes, 0, bytes.length); }
+        }.define();
+    }
+
+    @Test public void semanticAntiReverseEquivalencePreservesBranchesAndVerifies() throws Exception {
+        byte[] originalBytes = compileBranchFixture();
+        ClassGraph g = branchGraph();
+        ProtectionConfig cfg = new ProtectionConfig();
+        cfg.setPumpEnabled(true); cfg.setPumpSare(true);
+        long n = PumpTransforms.semanticAntiReverseEquivalence(g, cfg,
+                com.kbox.core.util.DetRandom.of("sare-test", "BranchFixture"));
+        assertTrue("SARE should rewrite at least one zero-test predicate", n > 0);
+        assertTrue(PumpTransforms.verifyClass(g.getClasses().get("BranchFixture")).ok);
+
+        org.objectweb.asm.ClassWriter cw = new org.objectweb.asm.ClassWriter(
+                org.objectweb.asm.ClassWriter.COMPUTE_FRAMES) {
+            @Override protected ClassLoader getClassLoader() { return PumpTransformTest.class.getClassLoader(); }
+        };
+        g.getClasses().get("BranchFixture").accept(cw);
+        byte[] out = cw.toByteArray();
+        ClassNode transformed = new ClassNode(); new ClassReader(out).accept(transformed, 0);
+        int masks = 0;
+        for (MethodNode mn : transformed.methods) {
+            for (org.objectweb.asm.tree.AbstractInsnNode i = mn.instructions.getFirst(); i != null; i = i.getNext()) {
+                if (i instanceof org.objectweb.asm.tree.LdcInsnNode && ((org.objectweb.asm.tree.LdcInsnNode) i).cst instanceof Integer)
+                    masks++;
+            }
+        }
+        assertTrue("SARE constants must survive frame recomputation", masks >= 2);
+
+        Class<?> before = load("BranchFixture", originalBytes), after = load("BranchFixture", out);
+        for (int x : new int[]{0, 1, -1, 42, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
+            assertEquals(before.getMethod("isZero", int.class).invoke(null, x),
+                    after.getMethod("isZero", int.class).invoke(null, x));
+            assertEquals(before.getMethod("isNonZero", int.class).invoke(null, x),
+                    after.getMethod("isNonZero", int.class).invoke(null, x));
+        }
+    }
+
     @Test public void dftUsesVerifiedMbaAndBehaviorStillExecutes() throws Exception {
         ClassGraph g = fixture(); ProtectionConfig cfg = new ProtectionConfig();
         cfg.setPumpEnabled(true); cfg.setPumpDft(true);

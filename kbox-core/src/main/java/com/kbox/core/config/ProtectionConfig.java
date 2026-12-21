@@ -419,6 +419,10 @@ public final class ProtectionConfig {
     private boolean pumpSra = false;
     private boolean pumpAcf = false;
     private boolean pumpBdi = false;
+    /** NextGen20261220 self-developed semantic anti-reverse equivalence transform. */
+    private boolean pumpSare = false;
+    /** Whole-method CFG graph optimization inside Pump CGO. */
+    private boolean pumpGraphOptimize = false;
     /** Optional output directory for pump reports; null = work directory. */
     private String pumpReportDir = null;
     /** S6 flattener EPL sweet-spot: only flatten methods whose real (non-label)
@@ -1112,13 +1116,17 @@ public final class ProtectionConfig {
     public void setPumpAcf(boolean v) { pumpAcf = v; }
     public boolean isPumpBdi() { return pumpBdi; }
     public void setPumpBdi(boolean v) { pumpBdi = v; }
+    public boolean isPumpSare() { return pumpSare; }
+    public void setPumpSare(boolean v) { pumpSare = v; }
+    public boolean isPumpGraphOptimize() { return pumpGraphOptimize; }
+    public void setPumpGraphOptimize(boolean v) { pumpGraphOptimize = v; }
     public String getPumpReportDir() { return pumpReportDir; }
     public void setPumpReportDir(String v) { pumpReportDir = v; }
-    /** All fourteen pump technologies enabled in the advanced preset. */
+    /** All fifteen pump technologies enabled in the advanced preset. */
     public boolean isPumpAdvanced() {
         return pumpEnabled && pumpSpt && pumpDft && pumpTsc && pumpOsc && pumpCrc
                 && pumpEoc && pumpMsc && pumpMse && pumpCgo && pumpSce && pumpPgm
-                && pumpSra && pumpAcf && pumpBdi;
+                && pumpSra && pumpAcf && pumpBdi && pumpSare;
     }
 
     public Set<String> getKeepPrefixes() { return keepPrefixes; }
@@ -1394,7 +1402,9 @@ public final class ProtectionConfig {
         c.pumpSpt = pumpSpt; c.pumpDft = pumpDft; c.pumpTsc = pumpTsc; c.pumpOsc = pumpOsc;
         c.pumpCrc = pumpCrc; c.pumpEoc = pumpEoc; c.pumpMsc = pumpMsc; c.pumpMse = pumpMse;
         c.pumpCgo = pumpCgo; c.pumpSce = pumpSce; c.pumpPgm = pumpPgm; c.pumpSra = pumpSra;
-        c.pumpAcf = pumpAcf; c.pumpBdi = pumpBdi; c.pumpReportDir = pumpReportDir;
+        c.pumpAcf = pumpAcf; c.pumpBdi = pumpBdi; c.pumpSare = pumpSare;
+        c.pumpGraphOptimize = pumpGraphOptimize;
+        c.pumpReportDir = pumpReportDir;
         c.keepPrefixes.addAll(keepPrefixes);
         c.excludeControlFlowPrefixes.addAll(excludeControlFlowPrefixes);
         c.keepMembers.addAll(keepMembers);
@@ -1674,7 +1684,7 @@ public final class ProtectionConfig {
         pumpSpt = true; pumpDft = true; pumpTsc = true; pumpOsc = true;
         pumpCrc = true; pumpEoc = true; pumpMsc = true; pumpMse = true;
         pumpCgo = true; pumpSce = true; pumpPgm = true; pumpSra = true;
-        pumpAcf = true; pumpBdi = true;
+        pumpAcf = true; pumpBdi = true; pumpSare = true; pumpGraphOptimize = true;
         // ---- auto-adaptation / resilience ----
         autoAdaptMinecraft = true;
         silentShield = true;

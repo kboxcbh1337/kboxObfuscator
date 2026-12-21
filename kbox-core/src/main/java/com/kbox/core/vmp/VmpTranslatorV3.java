@@ -10,6 +10,10 @@ import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
+import org.objectweb.asm.tree.LineNumberNode;
+import org.objectweb.asm.tree.FrameNode;
+import org.objectweb.asm.tree.LookupSwitchInsnNode;
+import org.objectweb.asm.tree.TableSwitchInsnNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
@@ -196,8 +200,8 @@ public final class VmpTranslatorV3 {
             if (before != null) {
                 List<Rec> emitted;
                 try {
-                    emitted = encode(n, before, after, maxLocals, maxStack,
-                            scratchBase, registerCount, cp, pending);
+                    emitted = encode(owner, n, i, before, after, maxLocals, maxStack,
+                            scratchBase, registerCount, cp, pending, insns);
                 } catch (VmpTranslator.UnsupportedOpcodeException ex) {
                     throw atInstruction(n.getOpcode(), i, ex.getMessage());
                 } catch (RuntimeException ex) {
@@ -302,11 +306,88 @@ public final class VmpTranslatorV3 {
         return null;
     }
 
+    private static boolean hasMatchingConstructor(InsnList insns, int newIndex, String owner) {
+        int depth = 0; // number of unmatched NEW instructions on the current path
+        for (int j = newIndex + 1; j < insns.size(); j++) {
+            AbstractInsnNode q = insns.get(j);
+            if (q instanceof FrameNode || q instanceof LineNumberNode) continue;
+            if (q instanceof LabelNode) {
+                // A label inside the NEW..<init> window is only safe when it is
+                // not a branch/exception target; otherwise an uninitialized object
+                // could escape on another path.
+                for (int k = 0; k < insns.size(); k++) {
+                    AbstractInsnNode b = insns.get(k);
+                    boolean jumpsTo = (b instanceof JumpInsnNode && ((JumpInsnNode) b).label == q)
+                            || (b instanceof LookupSwitchInsnNode && ((LookupSwitchInsnNode) b).labels.contains(q))
+                            || (b instanceof LookupSwitchInsnNode && ((LookupSwitchInsnNode) b).dflt == q)
+                            || (b instanceof TableSwitchInsnNode && ((TableSwitchInsnNode) b).labels.contains(q))
+                            || (b instanceof TableSwitchInsnNode && ((TableSwitchInsnNode) b).dflt == q);
+                    if (jumpsTo) return false;
+                }
+                continue;
+            }
+            if (q instanceof JumpInsnNode || q instanceof LookupSwitchInsnNode
+                    || q instanceof TableSwitchInsnNode) return false;
+            if (q instanceof TypeInsnNode && q.getOpcode() == Opcodes.NEW) {
+                depth++;
+                continue;
+            }
+            if (q instanceof MethodInsnNode) {
+                MethodInsnNode m = (MethodInsnNode) q;
+                if (m.getOpcode() == Opcodes.INVOKESPECIAL && "<init>".equals(m.name)
+                        && owner.equals(m.owner)) {
+                    return depth == 0;
+                }
+                if (m.getOpcode() == Opcodes.INVOKESPECIAL && "<init>".equals(m.name)) {
+                    if (depth == 0) return false;
+                    depth--;
+                }
+            }
+        }
+        return false;
+    }
+    /** Packs an InvokeDynamic site into the same metadata format consumed by JnicIndy. */
+    static String encodeIndyMeta(String callerClass, org.objectweb.asm.tree.InvokeDynamicInsnNode id) {
+        org.objectweb.asm.Handle b = id.bsm;
+        StringBuilder tags = new StringBuilder();
+        java.util.List<String> parts = new java.util.ArrayList<String>();
+        for (Object a : id.bsmArgs) appendIndyArg(a, tags, parts);
+        String meta = b.getOwner() + "\u001f" + b.getName() + "\u001f" + b.getDesc()
+                + "\u001f" + b.getTag() + "\u001f" + (b.isInterface() ? "1" : "0")
+                + "\u001f" + id.name + "\u001f" + id.desc + "\u001f" + tags
+                + "\u001f" + String.join("\u001e", parts)
+                + "\u001f" + callerClass;
+        return java.util.Base64.getEncoder().encodeToString(
+                meta.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static void appendIndyArg(Object a, StringBuilder tags, java.util.List<String> parts) {
+        if (a instanceof String) { parts.add((String) a); tags.append('s'); return; }
+        if (a instanceof Integer) { parts.add(Integer.toString((Integer) a)); tags.append('i'); return; }
+        if (a instanceof Long) { parts.add(Long.toString((Long) a)); tags.append('l'); return; }
+        if (a instanceof Float) { parts.add(Float.toString((Float) a)); tags.append('f'); return; }
+        if (a instanceof Double) { parts.add(Double.toString((Double) a)); tags.append('d'); return; }
+        if (a instanceof org.objectweb.asm.Handle) {
+            org.objectweb.asm.Handle h = (org.objectweb.asm.Handle) a;
+            parts.add(h.getOwner() + "|" + h.getName() + "|" + h.getDesc()
+                    + "|" + h.getTag() + "|" + (h.isInterface() ? "1" : "0"));
+            tags.append('h'); return;
+        }
+        if (a instanceof Type) {
+            Type t = (Type) a;
+            if (t.getSort() == Type.METHOD) { parts.add(t.getDescriptor()); tags.append('m'); }
+            else { parts.add(t.getInternalName()); tags.append('c'); }
+            return;
+        }
+        parts.add(""); tags.append('n');
+    }
     // ---------------- encoding ----------------
-    private static List<Rec> encode(AbstractInsnNode n, Frame<BasicValue> before,
-                                    Frame<BasicValue> after, int maxLocals, int maxStack,
+    private static List<Rec> encode(String owner, AbstractInsnNode n, int insnIndex,
+                                    Frame<BasicValue> before, Frame<BasicValue> after,
+                                    int maxLocals, int maxStack,
                                     int scratchBase, int registerCount,
-                                    ConstantPool cp, List<Pending> pending) {
+                                    ConstantPool cp, List<Pending> pending,
+                                    InsnList insns) {
         int op = n.getOpcode();
         if (op == Opcodes.NOP) return one(VmpOpV3.NOP, 0, 0, 0, 0, 0);
         if (op == Opcodes.ACONST_NULL) return one(VmpOpV3.ACONST_NULL, stackReg(after, maxLocals, 0), 0, 0, 0, 0);
@@ -329,13 +410,13 @@ public final class VmpTranslatorV3 {
                     (int) (bits >>> 32), 0);
         }
         if (n instanceof IntInsnNode) {
-            IntInsnNode i = (IntInsnNode) n;
+            IntInsnNode intInsn = (IntInsnNode) n;
             if (op == Opcodes.BIPUSH || op == Opcodes.SIPUSH) {
-                return one(VmpOpV3.ICONST, stackReg(after, maxLocals, 0), 0, 0, i.operand, 0);
+                return one(VmpOpV3.ICONST, stackReg(after, maxLocals, 0), 0, 0, intInsn.operand, 0);
             }
             if (op == Opcodes.NEWARRAY) {
                 return one(VmpOpV3.NEWARRAY, stackReg(after, maxLocals, 0),
-                        stackReg(before, maxLocals, 0), 0, i.operand, 0);
+                        stackReg(before, maxLocals, 0), 0, intInsn.operand, 0);
             }
             throw new VmpTranslator.UnsupportedOpcodeException(op);
         }
@@ -415,15 +496,30 @@ public final class VmpTranslatorV3 {
                     throw new VmpTranslator.UnsupportedOpcodeException(op);
             }
         }
-        if (n instanceof MethodInsnNode) {
+        if (n instanceof org.objectweb.asm.tree.InvokeDynamicInsnNode) {
+            org.objectweb.asm.tree.InvokeDynamicInsnNode id =
+                    (org.objectweb.asm.tree.InvokeDynamicInsnNode) n;
+            int idx = cp.invokeDynamicRef(encodeIndyMeta(owner, id));
+            Type[] args = Type.getArgumentTypes(id.desc);
+            int argSlots = 0;
+            for (Type a : args) argSlots += a.getSize();
+            int firstArgReg = args.length == 0 ? 0 : stackReg(before, maxLocals, args.length - 1);
+            int dst = Type.getReturnType(id.desc).getSort() == Type.VOID ? 0
+                    : maxLocals + stackSlots(before) - argSlots;
+            return one(VmpOpV3.INVOKEDYNAMIC, dst, 0, firstArgReg, idx, argSlots);
+        }        if (n instanceof MethodInsnNode) {
             MethodInsnNode m = (MethodInsnNode) n;
-            if (op == Opcodes.INVOKEDYNAMIC) {
-                throw new VmpTranslator.UnsupportedOpcodeException(op);
+
+            if (op == Opcodes.INVOKESPECIAL && "<clinit>".equals(m.name)) {
+                throw new VmpTranslator.UnsupportedOpcodeException(op, "class initializer invocation unsupported");
             }
-            if (op == Opcodes.INVOKESPECIAL
-                    && ("<init>".equals(m.name) || "<clinit>".equals(m.name))) {
-                throw new VmpTranslator.UnsupportedOpcodeException(op,
-                        "constructor invocation requires uninitialized-object semantics");
+            if (op == Opcodes.INVOKESPECIAL && "<init>".equals(m.name)) {
+                int idx = cp.memberRef(m.owner, m.name, m.desc);
+                Type[] args = Type.getArgumentTypes(m.desc);
+                int argSlots = 0; for (Type a : args) argSlots += a.getSize();
+                int receiverReg = stackReg(before, maxLocals, args.length);
+                int firstArgReg = args.length == 0 ? 0 : stackReg(before, maxLocals, args.length - 1);
+                return one(VmpOpV3.CONSTRUCTOR, 0, receiverReg, firstArgReg, idx, argSlots);
             }
             int vop = opcode(op);
             int idx = cp.memberRef(m.owner, m.name, m.desc);
@@ -440,7 +536,13 @@ public final class VmpTranslatorV3 {
         }
         if (n instanceof TypeInsnNode) {
             TypeInsnNode t = (TypeInsnNode) n;
-            if (op == Opcodes.NEW) throw new VmpTranslator.UnsupportedOpcodeException(op);
+            if (op == Opcodes.NEW) {
+                if (!hasMatchingConstructor(insns, insnIndex, t.desc)) {
+                    throw new VmpTranslator.UnsupportedOpcodeException(op,
+                            "NEW without matching constructor invocation");
+                }
+                return one(VmpOpV3.NEW, stackReg(after, maxLocals, 0), 0, 0, cp.classRef(t.desc), 0);
+            }
             int vop = opcode(op);
             int idx = cp.classRef(t.desc);
             switch (op) {
@@ -593,6 +695,7 @@ public final class VmpTranslatorV3 {
             case Opcodes.INVOKESPECIAL: return VmpOpV3.INVOKESPECIAL;
             case Opcodes.INVOKESTATIC: return VmpOpV3.INVOKESTATIC;
             case Opcodes.INVOKEINTERFACE: return VmpOpV3.INVOKEINTERFACE;
+            case Opcodes.INVOKEDYNAMIC: return VmpOpV3.INVOKEDYNAMIC;
             case Opcodes.NEWARRAY: return VmpOpV3.NEWARRAY; case Opcodes.ANEWARRAY: return VmpOpV3.ANEWARRAY;
             case Opcodes.ARRAYLENGTH: return VmpOpV3.ARRAYLENGTH;
             case Opcodes.CHECKCAST: return VmpOpV3.CHECKCAST; case Opcodes.INSTANCEOF: return VmpOpV3.INSTANCEOF;
@@ -905,6 +1008,7 @@ public final class VmpTranslatorV3 {
             }
             return intern("C:" + descriptor);
         }
+        int invokeDynamicRef(String meta) { return intern("I:" + meta); }
         int memberRef(String owner, String name, String desc) {
             return intern("M:" + owner + "\u0000" + name + "\u0000" + desc);
         }

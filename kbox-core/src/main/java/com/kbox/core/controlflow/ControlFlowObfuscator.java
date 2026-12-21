@@ -479,7 +479,7 @@ public final class ControlFlowObfuscator {
                     // block/stack shape; it is deliberately not layered after a
                     // successful dispatcher because its LOOKUPSWITCH would make
                     // the two CFG transforms re-interpret each other's blocks.
-                    if (cfg.isCfgGraphDispatcher() && st >= 2 && !dispatched && !isVmpTarget) {
+                    if (cfg.isCfgGraphDispatcher() && st >= 2 && !dispatched) {
                         snapshotIfNeeded(mn, originalInsns);
                         if (com.kbox.core.cfg.CfgGraphDispatcher.rewrite(
                                 mn, crng, com.kbox.core.cfg.CfgGraphDispatcher.MAX_BLOCKS)) {

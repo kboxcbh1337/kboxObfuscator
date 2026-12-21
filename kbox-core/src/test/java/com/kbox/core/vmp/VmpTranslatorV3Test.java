@@ -429,7 +429,7 @@ public class VmpTranslatorV3Test {
         create.visitEnd();
         try {
             VmpTranslatorV3.translate(create);
-            fail("NEW must be rejected by ISA v3");
+            fail("NEW without matching <init> must be rejected by ISA v3");
         } catch (VmpTranslator.UnsupportedOpcodeException expected) {
             assertTrue(expected.getMessage().toLowerCase().contains("unsupported opcode"));
         }
@@ -489,6 +489,26 @@ public class VmpTranslatorV3Test {
         assertNotNull(reason);
         assertTrue(reason, reason.contains("NEW (187)") && reason.contains("instruction index 1"));
         assertNull("supported arithmetic must remain eligible", VmpTranslatorV3.ineligibilityReason(simpleAdd()));
+    }
+
+    @Test public void newWithMatchingConstructorTranslatesToNewAndConstructorRecords() {
+        MethodNode create = empty("create", "()Ljava/lang/Object;");
+        create.visitCode();
+        create.visitTypeInsn(Opcodes.NEW, "java/lang/Object");
+        create.visitInsn(Opcodes.DUP);
+        create.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        create.visitInsn(Opcodes.ARETURN);
+        create.visitEnd();
+        Decoded d = decode(VmpTranslatorV3.translate(create));
+        int newCount = 0;
+        int ctorCount = 0;
+        for (int i = 0; i < d.count(); i++) {
+            if (d.field(i, 0) == VmpOpV3.NEW) newCount++;
+            if (d.field(i, 0) == VmpOpV3.CONSTRUCTOR) ctorCount++;
+        }
+        assertEquals(1, newCount);
+        assertEquals(1, ctorCount);
+        assertNull(VmpTranslatorV3.ineligibilityReason(create));
     }
 
     @Test public void categoryTwoDup2AndSwapLoweringMatchesVerifierShapes() {

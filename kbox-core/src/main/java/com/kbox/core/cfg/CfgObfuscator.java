@@ -310,9 +310,10 @@ public final class CfgObfuscator {
         tail.add(new InsnNode(Opcodes.IXOR));
         tail.add(new LookupSwitchInsnNode(bad, lookupKeys, lookupLabels));
         tail.add(bad);
-        tail.add(new TypeInsnNode(Opcodes.NEW, "java/lang/IllegalStateException"));
-        tail.add(new InsnNode(Opcodes.DUP));
-        tail.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, "java/lang/IllegalStateException", "<init>", "()V", false));
+        // Fail closed without allocating a throwable through NEW: VMP V3 can
+        // translate ACONST_NULL+ATHROW, and a corrupted state should never
+        // instantiate an attacker-useful exception object.
+        tail.add(new InsnNode(Opcodes.ACONST_NULL));
         tail.add(new InsnNode(Opcodes.ATHROW));
         mn.instructions.add(tail);
         mn.maxStack = Math.max(mn.maxStack, 2);

@@ -4,6 +4,27 @@
 
 ---
 
+## NextGen20261220 — 2026-12-22 hardening increment
+
+### Added
+- VMP V3 ordinary-method `NEW` + matching `<init>` lowering (`V3Alloc` / `SemanticConstructor`), preserving class-init ordering, nested constructors and final fields.
+- VMP V3 `INVOKEDYNAMIC` runtime path and JNIC ISA-4 `INVOKEDYNAMIC` resolver; JNIC `JnicIndy` field-handle descriptor fix and Enum descriptor remapping.
+- Pump SARE (`pumpTechnology.evolution.sare`), whole-method CGO graph optimization (`pumpTechnology.cfg.graphOptimize`), and 15-entry advanced preset.
+- Minecraft mod annotation/entry metadata retention and regression coverage.
+- `tools/compat-matrix/run.ps1` JDK/OS compatibility harness.
+
+### Fixed
+- CFG dispatcher no longer injects `NEW` on fail-closed paths and participates for frame-safe VMP targets.
+- VMP V3 `NEWARRAY`/`ANEWARRAY` execution restored; `V3Alloc`/`SemanticConstructor` inner runtime classes injected.
+- CFG/SARE frame verification and rollback paths verified.
+
+### Verification
+- Full Maven test suite: all tests pass.
+- `tools/effect-eval/run.ps1`: 48/48 PASS (12 fixtures × 4 profiles).
+- `tools/diff-e2e/run.ps1`: 4/4 PASS.
+- `tools/compat-matrix/run.ps1`: JDK 8/17/21/25 = 4/4 PASS on Windows x86-64.
+- Remaining boundaries: Linux/macOS/ARM64/Android native execution BLOCKED/UNSUPPORTED on this host; two complex exception `NEW` shapes remain conservative fallbacks.
+
 ## NextGen20261220 — 2026-12-20 (Maven version NextGen20261220)
 
 ### Added
@@ -22,7 +43,7 @@
 - Fixed `tools/vmp-eval/run.ps1` process handling and added `-VmpIsa 1|3`; measured V3 median 42,853 ns/call vs V1 86,204 ns/call and original 271 ns/call.
 
 ### Verification
-- `mvn test`: 25 suites, 118 tests, 0 failures, 0 errors, 0 skips.
+- `mvn test`: 28 suites, 126 tests, 0 failures, 0 errors, 0 skipped.
 - `mvn -DskipTests package`: full reactor success.
 - `tools/diff-e2e/run.ps1`: 4/4 profiles PASS (`vmp-only`, `combo`, `jnic-v4`, `pump`), exact original/protected output equivalence.
 - 	ools/effect-eval/run.ps1: 48/48 fixtures/profiles PASS, identical protected/original stdout.

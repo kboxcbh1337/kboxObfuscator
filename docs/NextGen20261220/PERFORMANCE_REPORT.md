@@ -1,9 +1,7 @@
 # NextGen20261220 — PERFORMANCE REPORT
 
-Observed local checks (JDK 21, Windows x86-64, GCC):
-- VMP microbenchmark (Windows, Ryzen 9 7845HX): original 268–271 ns/call; VMP v1 86,204 ns/call (~321.7×); VMP v3 42,853 ns/call (~158.1×).
-- Effect matrix average protected JAR size: pump14 91.1 KB, vmp-v3 194.8 KB, jnic-v4 167.9 KB, cli-all 198.9 KB; average build time 2.3–4.0 s across 12 small fixtures.
-- VMP pipeline integration test: `22/23 (95%)` configured methods injected in test fixture; one `NEW` method rejected with reason.
-- JNIC V4 GCC/JNI test compiles a real DLL and executes typed calls; exact wall time depends on host and is not claimed as a benchmark.
-- Differential e2e: 4 profiles (vmp-only, combo, jnic-v4, pump) all PASS; output matches original exactly.
-- Full performance percentages and cross-platform timing are intentionally not fabricated; benchmark matrix is next-phase work.
+- Effect matrix average build time and protected JAR size (latest hardening build, 12 fixtures): `pump14` 2,319 ms / 91.0 KB; `vmp-v3` 2,449 ms / 209.4 KB; `jnic-v4` 4,156 ms / 171.7 KB; `cli-all` 2,437 ms / 213.7 KB.
+- VMP V3 microbenchmark (latest build, Windows x86-64, JDK 21.0.7, AMD Ryzen 9 7845HX): original 247 ns/call; VMP V3 41,696 ns/call (p10–p90 38,716–44,289); ~168.8× slowdown. This is a single compute-heavy kernel, not an application-wide prediction.
+- Enabling VMP `NEW`/`<init>` and `INVOKEDYNAMIC` support increased V3 runtime coverage and preserved correctness; it did not claim or demonstrate lower interpreter cost than the historical measurement.
+- Native JNIC build time depends on the selected method count and configured GCC; the effect matrix uses 12 small fixtures and is not a large-jar benchmark. Cross-platform native performance remains BLOCKED on this host.
+- Raw data: `dist/NextGen20261220/effect-eval/effect-report.json`, `dist/NextGen20261220/vmp-benchmark-v3.csv`.

@@ -1641,6 +1641,43 @@ public final class ProtectionPipeline {
      * This rewrites both owner and method name using the mapping so that
      * JNI_OnLoad's FindClass finds the renamed class and method.
      */
+    /** Rewrites every internal class name embedded in a JVM method descriptor. */
+    private static String remapDescriptor(String desc, Map<String, String> classMap) {
+        if (desc == null || desc.isEmpty() || classMap == null || classMap.isEmpty()) return desc;
+        StringBuilder out = new StringBuilder(desc.length() + 16);
+        int i = 0;
+        while (i < desc.length()) {
+            char c = desc.charAt(i);
+            if (c == 'L') {
+                int semi = desc.indexOf(';', i + 1);
+                if (semi < 0) { out.append(desc.substring(i)); break; }
+                String old = desc.substring(i + 1, semi);
+                out.append('L').append(classMap.getOrDefault(old, old)).append(';');
+                i = semi + 1;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    /** Remaps a configured owner#name#desc key after class/member renaming. */
+    private static String remapMemberKey(String key, Map<String, String> classMap, Mapping mapping) {
+        int hash1 = key.indexOf('#');
+        if (hash1 <= 0) return key;
+        String oldOwner = key.substring(0, hash1);
+        String rest = key.substring(hash1 + 1);
+        int hash2 = rest.indexOf('#');
+        if (hash2 <= 0) return key;
+        String oldName = rest.substring(0, hash2);
+        String desc = rest.substring(hash2 + 1);
+        String oldInternal = oldOwner.replace('.', '/');
+        String newOwner = classMap.getOrDefault(oldInternal, oldOwner).replace('/', '.');
+        String newName = mapping.mapMethod(oldInternal, oldName, desc);
+        String newDesc = remapDescriptor(desc, classMap);
+        return newOwner + "#" + newName + "#" + newDesc;
+    }
     private static void remapNativeMethodKeys(com.kbox.core.config.ProtectionConfig cfg,
                                               Mapping mapping) {
         Map<String, String> classMap = mapping.getClassMap();
@@ -1651,40 +1688,16 @@ public final class ProtectionPipeline {
         List<String> oldNative = new ArrayList<>(cfg.getNativeMethods());
         cfg.getNativeMethods().clear();
         for (String key : oldNative) {
-            // key format: owner#name#desc
-            int hash1 = key.indexOf('#');
-            if (hash1 <= 0) { cfg.getNativeMethods().add(key); continue; }
-            String oldOwner = key.substring(0, hash1);
-            String rest = key.substring(hash1 + 1); // "name#desc"
-            int hash2 = rest.indexOf('#');
-            if (hash2 <= 0) { cfg.getNativeMethods().add(key); continue; }
-            String oldName = rest.substring(0, hash2);
-            String desc = rest.substring(hash2 + 1); // desc
-
-            String newOwner = classMap.getOrDefault(oldOwner.replace('.', '/'), oldOwner).replace('/', '.');
-            String newName = mapping.mapMethod(oldOwner.replace('.', '/'), oldName, desc);
-
-            String newKey = newOwner + "#" + newName + "#" + desc;
-            KBoxLog.debug(TAG, "  remap native: " + key + " -> " + newKey);
+            String newKey = remapMemberKey(key, classMap, mapping);
+            if (!key.equals(newKey)) KBoxLog.debug(TAG, "  remap native: " + key + " -> " + newKey);
             cfg.getNativeMethods().add(newKey);
         }
 
         List<String> oldVmp = new ArrayList<>(cfg.getVmpMethods());
         cfg.getVmpMethods().clear();
         for (String key : oldVmp) {
-            int hash1 = key.indexOf('#');
-            if (hash1 <= 0) { cfg.getVmpMethods().add(key); continue; }
-            String oldOwner = key.substring(0, hash1);
-            String rest = key.substring(hash1 + 1);
-            int hash2 = rest.indexOf('#');
-            if (hash2 <= 0) { cfg.getVmpMethods().add(key); continue; }
-            String oldName = rest.substring(0, hash2);
-            String desc = rest.substring(hash2 + 1);
-
-            String newOwner = classMap.getOrDefault(oldOwner.replace('.', '/'), oldOwner).replace('/', '.');
-            String newName = mapping.mapMethod(oldOwner.replace('.', '/'), oldName, desc);
-            String newKey = newOwner + "#" + newName + "#" + desc;
-            KBoxLog.debug(TAG, "  remap vmp: " + key + " -> " + newKey);
+            String newKey = remapMemberKey(key, classMap, mapping);
+            if (!key.equals(newKey)) KBoxLog.debug(TAG, "  remap vmp: " + key + " -> " + newKey);
             cfg.getVmpMethods().add(newKey);
         }
 
@@ -1693,19 +1706,8 @@ public final class ProtectionPipeline {
         List<String> oldBfvm = new ArrayList<>(cfg.getBfvmMethods());
         cfg.getBfvmMethods().clear();
         for (String key : oldBfvm) {
-            int hash1 = key.indexOf('#');
-            if (hash1 <= 0) { cfg.getBfvmMethods().add(key); continue; }
-            String oldOwner = key.substring(0, hash1);
-            String rest = key.substring(hash1 + 1);
-            int hash2 = rest.indexOf('#');
-            if (hash2 <= 0) { cfg.getBfvmMethods().add(key); continue; }
-            String oldName = rest.substring(0, hash2);
-            String desc = rest.substring(hash2 + 1);
-
-            String newOwner = classMap.getOrDefault(oldOwner.replace('.', '/'), oldOwner).replace('/', '.');
-            String newName = mapping.mapMethod(oldOwner.replace('.', '/'), oldName, desc);
-            String newKey = newOwner + "#" + newName + "#" + desc;
-            KBoxLog.debug(TAG, "  remap bfvm: " + key + " -> " + newKey);
+            String newKey = remapMemberKey(key, classMap, mapping);
+            if (!key.equals(newKey)) KBoxLog.debug(TAG, "  remap bfvm: " + key + " -> " + newKey);
             cfg.getBfvmMethods().add(newKey);
         }
     }

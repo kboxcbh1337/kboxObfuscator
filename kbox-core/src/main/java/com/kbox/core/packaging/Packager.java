@@ -2583,6 +2583,9 @@ public final class Packager {
                 count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$ResolvedField", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$MethodRef", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$CompiledV3", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$V3Alloc", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$SemanticConstructor", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/JnicIndy", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", injected, graph);
             }
@@ -2758,6 +2761,8 @@ public final class Packager {
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$ResolvedField", true);
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$MethodRef", true);
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$CompiledV3", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$V3Alloc", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$SemanticConstructor", true);
             count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305", true);
             count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305$PolyState", true);
         }

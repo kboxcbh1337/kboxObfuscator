@@ -268,6 +268,8 @@ public final class ConfigLoader {
             case "pumpTechnology.evolution.mse": cfg.setPumpMse(bool(val)); break;
             case "pumpTechnology.evolution.pgm": cfg.setPumpPgm(bool(val)); break;
             case "pumpTechnology.evolution.bdi": cfg.setPumpBdi(bool(val)); break;
+            case "pumpTechnology.evolution.sare": cfg.setPumpSare(bool(val)); break;
+            case "pumpTechnology.cfg.graphOptimize": cfg.setPumpGraphOptimize(bool(val)); break;
             case "pumpTechnology.verification.sce": cfg.setPumpSce(bool(val)); break;
             case "pumpTechnology.verification.differentialTesting": cfg.setPumpSce(bool(val)); break;
             case "pumpTechnology.assessment.sra": cfg.setPumpSra(bool(val)); break;
@@ -397,7 +399,7 @@ public final class ConfigLoader {
             case "pumpTechnology.semantic.spt": case "pumpTechnology.semantic.dft": case "pumpTechnology.semantic.tsc":
             case "pumpTechnology.object.osc": case "pumpTechnology.structure.crc": case "pumpTechnology.structure.eoc":
             case "pumpTechnology.structure.cgo": case "pumpTechnology.metadata.msc": case "pumpTechnology.evolution.mse":
-            case "pumpTechnology.evolution.pgm": case "pumpTechnology.evolution.bdi": case "pumpTechnology.verification.sce":
+            case "pumpTechnology.evolution.pgm": case "pumpTechnology.evolution.bdi": case "pumpTechnology.evolution.sare": case "pumpTechnology.cfg.graphOptimize": case "pumpTechnology.verification.sce":
             case "pumpTechnology.verification.differentialTesting": case "pumpTechnology.assessment.sra":
             case "pumpTechnology.compatibilityEngine.acf": case "pumpTechnology.reportDir":
             case "flattenerMinInsns": case "flattenerMin": case "flattenerMaxInsns": case "flattenerMax":

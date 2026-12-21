@@ -1,10 +1,27 @@
 # NextGen20261220 — VMP COVERAGE REPORT
 
-Runtime report is generated per build as `kbox-work/vmp-coverage.txt` (configured, injected, unsupported, excluded, errors, ISA v1/v2/v3 counts, method keys).
+Runtime reports are generated per build as `kbox-work/vmp-coverage.txt` (configured, injected, unsupported, excluded, errors, ISA v1/v2/v3 counts, method keys and precise skip reasons).
 
-After adding stale-frame maxStack/maxLocals recomputation in `VmpTranslatorV3`, the 12-fixture effect matrix observed:
-- `datatypes` 5/5 (100%), `dynamic` 1/1 (100%), `indy` 2/2 (100%), `reflect` 3/3 (100%), `spi` 1/1 (100%);
-- `basic` 6/10 (60%), `inner` 6/10 (60%), `j17` 8/18 (44%), `except` 1/6 (16%), `serial` 0/1 (0%);
-- Component integration fixture: `22/23 (95%)`, with `NEW` reported as the explicit unsupported opcode.
+Measured on the 12-fixture effect matrix after V3 `NEW`/`<init>`, `INVOKEDYNAMIC`, frame-bound recomputation and `V3Alloc`/`SemanticConstructor` runtime injection fixes:
 
-Remaining skips are principally `NEW` (no VMP V3 uninitialized-object semantics) and `INVOKEDYNAMIC` (deliberately excluded). Skipped methods retain their original Java body and are recorded; they are not silently miscompiled.
+| Fixture | VMP V3 coverage | Boundary |
+|---|---:|---|
+| basic | 10/10 (100%) | — |
+| datatypes | 5/5 (100%) | — |
+| dynamic | 1/1 (100%) | — |
+| except | 4/6 (66%) | two methods retain original body: `NEW without matching constructor invocation` |
+| indy | 2/2 (100%) | Lambda/`INVOKEDYNAMIC` executed |
+| inner | 10/10 (100%) | — |
+| j17 | 18/18 (100%) | includes `INVOKEDYNAMIC` and allocation paths |
+| reflect | 3/3 (100%) | — |
+| serial | 1/1 (100%) | — |
+| spi | 1/1 (100%) | — |
+| resources | 0/0 (no candidates) | no configured method candidates |
+| concurrency | 0/0 (no candidates) | no configured method candidates |
+
+Verification notes:
+
+- `NEW` records allocate a typed `V3Alloc` token after `Class.forName` initialization; the matching `<init>` record constructs the real instance once and atomically rewrites live token registers. Direct bodies named `<init>`/`<clinit>` remain excluded.
+- `INVOKEDYNAMIC` emits a V3 record with Base64 metadata consumed by `JnicIndy`; ASM field-handle descriptors are resolved separately from method descriptors.
+- `VmpTranslatorV3InvokeSpecialTest`, `VmpTranslatorV3IndyTest`, `VmpPipelineIntegrationTest` and the full 48-row effect matrix pass.
+- Two complex exception fixtures (`exc.b#f#(I)Ljava/lang/String;`, `exc.a#work#(I)I`) remain conservative fallbacks because their `NEW`/`<init>` control-flow shapes are not yet accepted. Their original Java bodies remain valid and are listed in the coverage report; no silent miscompilation occurs.

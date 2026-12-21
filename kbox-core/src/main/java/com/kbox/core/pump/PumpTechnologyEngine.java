@@ -84,12 +84,25 @@ public final class PumpTechnologyEngine {
         // earlier in the pipeline, so the report describes real work rather
         // than duplicating a transform.
         long cfgMethods = analysis.branchMethods;
-        long cfgChanges = enabled && cfg.isPumpCgo() && cfg.isCfgGraphDispatcher()
-                ? cfgMethods : 0L;
+        long cfgChanges = 0L;
+        if (enabled && cfg.isPumpCgo() && cfg.isPumpGraphOptimize()) {
+            for (ClassNode cn : graph.getClasses().values()) {
+                if (cn.name.startsWith("com/kbox/runtime/")) continue;
+                for (MethodNode mn : cn.methods) {
+                    if (mn.instructions == null || mn.instructions.size() < 2) continue;
+                    if (com.kbox.core.cfg.CfgGraphDispatcher.rewrite(
+                            mn, DetRandom.of("pump-cgo", cn.name + "#" + mn.name + mn.desc),
+                            com.kbox.core.cfg.CfgGraphDispatcher.MAX_BLOCKS)) {
+                        cfgChanges++;
+                    }
+                }
+            }
+        }
         entries.add(new Entry("CGO", "Cross-Layer Graph Optimization",
-                enabled && cfg.isPumpCgo() ? "IMPLEMENTED" : "PLANNED",
-                "CFG analysis + dispatcher + call-graph metadata",
-                "CFG/exception/exception-table constraints remain conservative", cfgMethods, cfgChanges));
+                enabled && cfg.isPumpCgo() ? (cfgChanges > 0 ? "IMPLEMENTED" : "PLANNED") : "PLANNED",
+                "whole-method witnessed-state CFG dispatcher (independent from legacy CFG stage)",
+                "CFG/exception/exception-table constraints remain conservative",
+                cfgMethods, cfgChanges));
 
         if (enabled && cfg.isPumpSpt()) {
             long before = countExecutableInsns(graph);
@@ -114,6 +127,22 @@ public final class PumpTechnologyEngine {
         } else {
             entries.add(new Entry("DFT", "Data Flow Topology Transformation", "PLANNED",
                     "no-op when unselected", "enable pumpTechnology.semantic.dft", 0, 0));
+        }
+
+        if (enabled && cfg.isPumpSare()) {
+            long before = countExecutableInsns(graph);
+            long changed = PumpTransforms.semanticAntiReverseEquivalence(graph, cfg,
+                    DetRandom.of("pump-sare", VERSION));
+            long growth = Math.max(0L, countExecutableInsns(graph) - before);
+            entries.add(new Entry("SARE", "Semantic Anti-Reverse Equivalence",
+                    changed > 0 ? "IMPLEMENTED" : "PLANNED",
+                    "mask-complement zero-test identity re-expression with COMPUTE_FRAMES gate; rewritten=" + changed,
+                    "single-int IFEQ/IFNE predicates only; no handlers/switches/monitors",
+                    analysis.methods, growth));
+        } else {
+            entries.add(new Entry("SARE", "Semantic Anti-Reverse Equivalence", "PLANNED",
+                    "self-developed mask-complement transform (not selected)",
+                    "enable pumpTechnology.evolution.sare", 0, 0));
         }
 
         if (enabled && cfg.isPumpTsc()) {

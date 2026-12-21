@@ -88,7 +88,7 @@ foreach ($fx in $fixtures) {
         'pumpTechnology.structure.crc=true','pumpTechnology.structure.eoc=true',
         'pumpTechnology.structure.cgo=true','pumpTechnology.metadata.msc=true',
         'pumpTechnology.evolution.mse=true','pumpTechnology.evolution.pgm=true',
-        'pumpTechnology.evolution.bdi=true','pumpTechnology.verification.sce=true',
+        'pumpTechnology.evolution.bdi=true','pumpTechnology.evolution.sare=true','pumpTechnology.verification.sce=true',
         'pumpTechnology.assessment.sra=true','pumpTechnology.compatibilityEngine.acf=true'
     )) { $pumpArgs += ('--set=' + $k) }
     $allArgs = @('--vmp','--vmp-isa','3','--vmp-full','--jnic','--jnic-isa','4','--pump')
@@ -98,7 +98,7 @@ foreach ($fx in $fixtures) {
         'pumpTechnology.structure.crc=true','pumpTechnology.structure.eoc=true',
         'pumpTechnology.structure.cgo=true','pumpTechnology.metadata.msc=true',
         'pumpTechnology.evolution.mse=true','pumpTechnology.evolution.pgm=true',
-        'pumpTechnology.evolution.bdi=true','pumpTechnology.verification.sce=true',
+        'pumpTechnology.evolution.bdi=true','pumpTechnology.evolution.sare=true','pumpTechnology.verification.sce=true',
         'pumpTechnology.assessment.sra=true','pumpTechnology.compatibilityEngine.acf=true'
     )) { $allArgs += ('--set=' + $k) }
     $allArgs += ('--set=cc=' + $Gcc)

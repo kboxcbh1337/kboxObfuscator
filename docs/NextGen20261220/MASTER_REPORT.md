@@ -38,12 +38,13 @@
 
 - Preserved per-method encrypted KBX3 containers with independent ISA/register model from V2 stack model.
 - Kept lowering for switch and 1–2 dimensional multi-array operations; unsupported operations fall back and are reported.
-- Added non-constructor `INVOKESPECIAL` support: the stub class binds a `MethodHandles.Lookup` created from its own `<clinit>`, and the interpreter executes `Lookup.findSpecial` for `super.method()` and `Interface.super.method()`. Constructor `INVOKESPECIAL` remains rejected.
+- Added non-constructor `INVOKESPECIAL` support: the stub class binds a `MethodHandles.Lookup` created from its own `<clinit>`, and the interpreter executes `Lookup.findSpecial` for `super.method()` and `Interface.super.method()`. Direct virtualized bodies named `<init>`/`<clinit>` remain rejected, while ordinary-method allocation uses verifier-safe `NEW`/`CONSTRUCTOR` records.
 - Pipeline integration test protects and executes a real app with V3 methods.
+- Ordinary-method `NEW` + matching `<init>` lowering (`V3Alloc`/`SemanticConstructor`) preserves class initialization, nested constructor chaining and final fields; `INVOKEDYNAMIC` resolves through `JnicIndy`. Effect matrix V3 coverage is now 10/10 basic, 18/18 j17, 10/10 inner, 1/1 serial, 4/6 except, with the two skipped exception methods explicitly reported.
 
 ### 2.3 CFG
 
-- Existing whole-method CFG analysis (`dominators`, `natural loops`, reachability, exceptional edges), gated block splitting, branch threading and witnessed-state dispatcher are retained.
+- Existing whole-method CFG analysis (`dominators`, `natural loops`, reachability, exceptional edges), gated block splitting, branch threading and witnessed-state dispatcher are retained; the dispatcher now participates for frame-safe VMP targets and fail-closed edges avoid `NEW`.
 - CFG graph dispatcher is configurable (`pumpTechnology.cfg.graphDispatcher` / `cfgGraphDispatcher`).
 - The dispatcher fail-closed path now uses `ACONST_NULL; ATHROW` instead of injecting `NEW`, so CFG-transformed methods remain eligible for VMP V3 support checks.
 - Eligibility conservatively rejects constructors, handlers, switches, monitors, JSR/RET and unsupported frames.
@@ -52,7 +53,7 @@
 
 - `PumpAnalysis` measures real graph topology, branch/exception/call/metadata/reflection/JNI/dynamic-load facts and emits `pump-analysis-report.txt`.
 - `PumpTechnologyEngine` runs ordered enhancements; unsupported or proof-bound transformations are recorded as PLANNED or conservatively gated.
-- Real actions currently executed where selected: SPT/DFT through verified MBA rewrite; CRC through `CallGraphHider`; OSC through synthetic-state representation; TSC through `TypeConfusionObfuscator`; EOC through conservative `ExceptionJumpObfuscator`; MSC through metadata erasers with keep rules; SCE/BDI/SRA/ACF through real structural verification and measurements.
+- Real actions currently executed where selected: SPT/DFT through verified MBA rewrite; SARE through exact mask/complement identity re-expression; CRC through `CallGraphHider`; OSC through synthetic-state representation; TSC through `TypeConfusionObfuscator`; EOC through conservative `ExceptionJumpObfuscator`; CGO through whole-method CFG dispatcher; MSC through metadata erasers with keep rules; SCE/BDI/SRA/ACF through real structural verification and measurements.
 - Pump reporting separates `declaredFields` from `fieldAccesses`; CRC/TSC/OSC/EOC transformation stages run once in `PumpTechnologyEngine` (analysis only measures candidates).
 - Versioned config namespace `pumpTechnology.*` is default-off and backward-compatible.
 
@@ -75,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\diff-e2e\run.ps1 -Prof
 
 Observed in this workspace:
 
-- `mvn test`: 24 suites, 115 tests, 0 failures, 0 errors, 0 skipped (includes JNIC V4 native compile/run test, VMP V3 special-call test and pump tests).
+- `mvn test`: 28 suites, 126 tests, 0 failures, 0 errors, 0 skipped (includes JNIC V4 native compile/run test, VMP V3 `NEW`/`<init>` and `INVOKEDYNAMIC` tests, Minecraft mod adaptation and pump tests).
 - Reactor compile/package: success.
 - Differential e2e: 4 profiles passed (vmp-only, combo, jnic-v4, pump); original and protected output identical:
   `-1,10,11,12,13,-1,|7,8,9,0|30,0|hello`.

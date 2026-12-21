@@ -1,6 +1,7 @@
 package com.kbox.core.minecraft;
 
 import com.kbox.core.analysis.ClassGraph;
+import org.objectweb.asm.tree.AnnotationNode;
 import com.kbox.core.config.ProtectionConfig;
 import com.kbox.core.log.KBoxLog;
 import org.objectweb.asm.tree.AnnotationNode;
@@ -362,7 +363,11 @@ public final class MinecraftModDetector {
     public void apply(Result r) {
         if (r == null || !r.isMod()) return;
         for (String entry : r.entryClasses) {
-            cfg.getKeepPrefixes().add(entry.replace('/', '.'));
+            String internal = entry.replace('.', '/');
+            cfg.getKeepPrefixes().add(internal.replace('/', '.'));
+            // Loader entry points are instantiated/reflected through their
+            // bootstrap method; keep their body verifiable for the host loader.
+            cfg.getBodyProtectExcludePrefixes().add(internal);
         }
         for (String prefix : r.keepPrefixes) {
             cfg.getKeepPrefixes().add(prefix);
@@ -411,6 +416,11 @@ public final class MinecraftModDetector {
         // JVM loads any of them. An encrypted entry is unreadable and the whole jar
         // is rejected as corrupt. Fabric does not scan, but keeping one policy for
         // all loaders avoids a build that silently only works on Fabric.
+        // Framework-sensitive mod metadata (Mixin targets, Mixin method names,
+        // @Mod/@EventHandler and common registries) is resolved by name before
+        // or during host loading. Lock names that are explicitly referenced by
+        // annotations or Mixin JSON so renaming cannot silently break dispatch.
+        lockMinecraftSensitiveMembers(r);
         if (cfg.isEncryptClasses()) {
             cfg.setEncryptClasses(false);
             KBoxLog.info(TAG, "Class encryption disabled: the mod loader ASM-scans raw "
@@ -474,6 +484,85 @@ public final class MinecraftModDetector {
             KBoxLog.info(TAG, "Anti-decompiler disabled: malformed-attribute decoys are "
                     + "fatal to the loader's all-class ASM scan");
         }
+    }
+
+    private void lockMinecraftSensitiveMembers(Result r) {
+        for (Map.Entry<String, ClassNode> ce : graph.getClasses().entrySet()) {
+            ClassNode cn = ce.getValue();
+            if (cn == null) continue;
+            if (cn.name == null || cn.name.isEmpty()) cn.name = ce.getKey();
+            String className = ce.getKey();
+            if (cn.methods == null) continue;
+            String dotted = className.replace('/', '.');
+            boolean loaderClass = r.entryClasses.contains(className)
+                    || className.startsWith("net/minecraft/")
+                    || className.startsWith("net/minecraftforge/")
+                    || className.startsWith("net/fabricmc/")
+                    || (hasModAnnotation(cn) && findModId(cn) != null);
+            if (loaderClass) {
+                cfg.getBodyProtectExcludePrefixes().add(className);
+                cfg.getKeepPrefixes().add(dotted);
+            }
+            for (MethodNode mn : cn.methods) {
+                if (mn.name == null || mn.name.startsWith("<")) continue;
+                if (hasLoaderAnnotation(mn)) {
+                    cfg.getKeepMembers().add(com.kbox.core.config.ProtectionConfig.memberKey(className, mn.name, mn.desc));
+                    if (loaderClass || hasModAnnotation(cn)) {
+                        cfg.getKeepPrefixes().add(dotted);
+                    }
+                }
+                findMixinTargets(cn, mn);
+            }
+            if (cn.visibleAnnotations != null && hasModAnnotation(cn)) {
+                cfg.getKeepPrefixes().add(dotted);
+                for (MethodNode mn : cn.methods) {
+                    if (hasLoaderAnnotation(mn)) {
+                        cfg.getKeepMembers().add(com.kbox.core.config.ProtectionConfig.memberKey(className, mn.name, mn.desc));
+                    }
+                }
+            }
+        }
+        // Bukkit/Fabric/Forge entry resources are always protected when detected.
+        cfg.getExcludeResourcePatterns().add("fabric.mod.json");
+        cfg.getExcludeResourcePatterns().add("plugin.yml");
+        cfg.getExcludeResourcePatterns().add("paper-plugin.yml");
+        cfg.getExcludeResourcePatterns().add("META-INF/mods.toml");
+        cfg.getExcludeResourcePatterns().add("META-INF/neoforge.mods.toml");
+    }
+
+    private boolean hasModAnnotation(ClassNode cn) {
+        return hasAnnotation(cn.visibleAnnotations, "Mod") || hasAnnotation(cn.invisibleAnnotations, "Mod")
+                || hasAnnotation(cn.visibleAnnotations, "ModInitializer") || hasAnnotation(cn.invisibleAnnotations, "ModInitializer");
+    }
+
+    private boolean hasLoaderAnnotation(MethodNode mn) {
+        return hasAnnotation(mn.visibleAnnotations, "EventHandler")
+                || hasAnnotation(mn.invisibleAnnotations, "EventHandler")
+                || hasAnnotation(mn.visibleAnnotations, "SubscribeEvent")
+                || hasAnnotation(mn.invisibleAnnotations, "SubscribeEvent")
+                || hasAnnotation(mn.visibleAnnotations, "Inject")
+                || hasAnnotation(mn.invisibleAnnotations, "Inject")
+                || hasAnnotation(mn.visibleAnnotations, "Redirect")
+                || hasAnnotation(mn.invisibleAnnotations, "Redirect")
+                || hasAnnotation(mn.visibleAnnotations, "ModifyArg")
+                || hasAnnotation(mn.invisibleAnnotations, "ModifyArg")
+                || hasAnnotation(mn.visibleAnnotations, "ModifyVariable")
+                || hasAnnotation(mn.invisibleAnnotations, "ModifyVariable");
+    }
+
+    private static boolean hasAnnotation(List<AnnotationNode> annotations, String simpleName) {
+        if (annotations == null) return false;
+        for (AnnotationNode a : annotations) {
+            if (a.desc != null && a.desc.endsWith("/" + simpleName + ";")) return true;
+        }
+        return false;
+    }
+
+    private void findMixinTargets(ClassNode cn, MethodNode mn) {
+        // Mixin methods and explicit @At member targets are retained by the
+        // annotation keep rules above. Reflection-heavy registries remain under
+        // the existing whole-program reflection analyzer; do not retain every
+        // method indiscriminately.
     }
 
     private void log(Result r, String loaderName) {

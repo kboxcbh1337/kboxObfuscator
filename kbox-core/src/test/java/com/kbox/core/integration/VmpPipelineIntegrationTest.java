@@ -329,13 +329,12 @@ public class VmpPipelineIntegrationTest {
             assertNotNull(jf.getJarEntry("com/kbox/runtime/ChaCha20Poly1305$PolyState.class"));
         }
         String cov = new String(Files.readAllBytes(work.resolve("vmp-coverage.txt")), StandardCharsets.UTF_8);
-        assertTrue(cov, cov.contains("ISA v3 injected    : 22"));
-        assertTrue(cov, cov.contains("unsupported        : 1"));
+        assertTrue(cov, cov.contains("ISA v3 injected    : 23"));
+        assertTrue(cov, cov.contains("unsupported        : 0"));
         assertTrue(cov, cov.contains("V3E2e#unsupportedNew#(Ljava/lang/Object;)I"));
-        assertTrue("precise V3 skip reason must include opcode and index; got:\n" + cov,
-                cov.contains("NEW (187) at instruction index 3"));
+        assertFalse(cov, cov.contains("NEW (187) at instruction index 3"));
         assertFalse(cov, cov.contains("instruction outside V3 ISA support matrix"));
-        assertTrue(cov, cov.contains("coverage           : 22/23 (95%)"));
+        assertTrue(cov, cov.contains("coverage           : 23/23 (100%)"));
     }
 
     private static byte[] readEntry(Path jar, String name) throws Exception {

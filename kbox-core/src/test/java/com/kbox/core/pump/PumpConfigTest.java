@@ -10,7 +10,7 @@ import java.io.File;
 import java.nio.file.Files;
 
 public class PumpConfigTest {
-    @Test public void namespaceParsesAndAllMaxEnablesAllFourteen() throws Exception {
+    @Test public void namespaceParsesAndAllMaxEnablesAllHardenedEntries() throws Exception {
         java.nio.file.Path p = java.nio.file.Files.createTempFile("pump", ".conf");
         java.nio.file.Files.write(p, (""
                 + "pumpTechnology.enabled=true\n"
@@ -26,6 +26,7 @@ public class PumpConfigTest {
                 + "pumpTechnology.evolution.mse=true\n"
                 + "pumpTechnology.evolution.pgm=true\n"
                 + "pumpTechnology.evolution.bdi=true\n"
+                + "pumpTechnology.evolution.sare=true\n"
                 + "pumpTechnology.verification.sce=true\n"
                 + "pumpTechnology.assessment.sra=true\n"
                 + "pumpTechnology.compatibilityEngine.acf=true\n"

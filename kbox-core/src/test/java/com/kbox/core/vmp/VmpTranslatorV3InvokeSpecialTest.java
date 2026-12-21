@@ -100,4 +100,75 @@ public class VmpTranslatorV3InvokeSpecialTest {
 
     /** Only used as an isolated classloader parent. */
     private static final class V3SpecialFixtureHolder { }
+    @Test public void v3NewAndConstructorPreserveAllocationAndInitializerSemantics() throws Exception {
+        Path tmp = Files.createTempDirectory("kbox-v3-new-");
+        Path src = tmp.resolve("V3NewFixture.java");
+        Path classes = tmp.resolve("classes");
+        Files.createDirectories(classes);
+        String code = ""
+                + "public class V3NewFixture {\n"
+                + "  static class Box { final int value; Box(int v) { value = v * 3 + 1; } int get() { return value; } }\n"
+                + "  static class Box2 { final int a; final int b; Box2(int x) { this(x + 1, x + 2); } Box2(int a, int b) { this.a = a; this.b = b; } int sum() { return a + b; } }\n"
+                + "  public static int run(int x) {\n"
+                + "    Box a = new Box(x);\n"
+                + "    Box b = new Box(x + 2);\n"
+                + "    Box2 c = new Box2(x);\n"
+                + "    return a.get() + b.get() + c.sum();\n"
+                + "  }\n"
+                + "}\n";
+        Files.write(src, code.getBytes("UTF-8"));
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "--release", "8", "-nowarn", "-d", classes.toString(), src.toString()));
+        ClassGraph graph = new ClassGraph();
+        for (Path p : Files.newDirectoryStream(classes, "*.class")) {
+            byte[] bytes = Files.readAllBytes(p);
+            ClassNode node = new ClassNode();
+            new ClassReader(bytes).accept(node, 0);
+            graph.addClass(node.name, node, bytes);
+        }
+        Map<String, VmpTranslator.Result> planned = new HashMap<>();
+        for (ClassNode node : graph.getClasses().values()) {
+            for (MethodNode mn : node.methods) {
+                if (mn.name.equals("run") || mn.name.equals("get") || mn.name.equals("sum")) {
+                    String key = node.name + "#" + mn.name + "#" + mn.desc;
+                    planned.put(key, VmpTranslatorV3.translate(node.name, mn, 0));
+                }
+            }
+        }
+        assertTrue("expected run/get/sum V3 plans", planned.size() >= 3);
+        synchronized (ProtectionPipeline.class) {
+            try (BuildStateScope scope = new BuildStateScope()) {
+                byte[] seed = new byte[32];
+                Arrays.fill(seed, (byte) 0x37);
+                HardwareKeyRing.attachBuildSeed(seed);
+                VmpMethodInjector injector = new VmpMethodInjector();
+                Map<String, byte[]> transformed = new HashMap<>();
+                for (ClassNode node : graph.getClasses().values()) {
+                    injector.rewrite(node, planned);
+                    ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+                        @Override protected ClassLoader getClassLoader() { return getClass().getClassLoader(); }
+                    };
+                    node.accept(cw);
+                    transformed.put(node.name.replace('/', '.'), cw.toByteArray());
+                }
+                ClassLoader loader = new ClassLoader(V3NewFixtureHolder.class.getClassLoader()) {
+                    @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+                        byte[] bytes = transformed.get(name);
+                        if (bytes == null) return super.findClass(name);
+                        return defineClass(name, bytes, 0, bytes.length);
+                    }
+                };
+                Class<?> loaded = loader.loadClass("V3NewFixture");
+                java.lang.reflect.Method run = loaded.getDeclaredMethod("run", int.class);
+                run.setAccessible(true);
+                for (int x : new int[]{-5, 0, 1, 4, 17, 1000}) {
+                    int expected = ((x * 3 + 1) + ((x + 2) * 3 + 1) + ((x + 1) + (x + 2)));
+                    assertEquals("x=" + x, expected, ((Integer) run.invoke(null, x)).intValue());
+                }
+            }
+        }
+    }
+
+    private static final class V3NewFixtureHolder { }
+
 }

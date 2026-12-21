@@ -170,7 +170,7 @@ public final class DesktopGui {
     // 状态
     // ------------------------------------------------------------------
 
-    private final JFrame frame = new JFrame("KBox Obfuscator NextGen");
+    private final JFrame frame = new JFrame("KBox Obfuscator NextGen20261220");
     private final JTextField inField = new JTextField();
     private final JTextField outField = new JTextField();
     private final JTextField cfgField = new JTextField();
@@ -296,7 +296,7 @@ public final class DesktopGui {
         JPanel brand = new JPanel();
         brand.setOpaque(false);
         brand.setLayout(new BoxLayout(brand, BoxLayout.Y_AXIS));
-        JLabel title = new JLabel("KBOX  /  PROTECTION STUDIO");
+        JLabel title = new JLabel("KBOX  /  NEXTGEN20261220 STUDIO");
         title.setFont(UI_BOLD.deriveFont(19f));
         title.setForeground(C.TEXT);
         JLabel sub = new JLabel("字节码混淆 · JNIC 原生化 · VMP · kboXShield · SROX 自研究变换");
@@ -342,7 +342,7 @@ public final class DesktopGui {
         foot.setOpaque(false);
         foot.setLayout(new BoxLayout(foot, BoxLayout.Y_AXIS));
         foot.setBorder(BorderFactory.createEmptyBorder(12, 22, 20, 22));
-        JLabel v = new JLabel("KBox Obfuscator NextGen · v3.0.6");
+        JLabel v = new JLabel("KBox Obfuscator NextGen20261220");
         v.setFont(MONO.deriveFont(10.5f));
         v.setForeground(new Color(0x5A6879));
         JLabel s = new JLabel("JVM 保护与字节码混淆");
@@ -832,6 +832,24 @@ public final class DesktopGui {
         {"高级强度旋钮", "signalPoison", "信号投毒", "int", "0", "0", "3"},
         {"高级强度旋钮", "buildSigBind", "构建签名绑定", "int", "0", "0", "3"},
         {"高级强度旋钮", "blobMockFill", "Blob 填充", "int", "0", "0", "3"},
+
+        {"泵科技 / NextGen20261220", "pumpTechnology.cfg.graphDispatcher", "CFG 图级调度器", "bool", "true", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.enabled", "启用泵科技增强层", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.compatibility.strictMode", "严格兼容模式", "bool", "true", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.semantic.spt", "SPT 2.0 语义多态", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.semantic.dft", "DFT 2.0 数据流拓扑", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.semantic.tsc", "TSC 2.0 类型语义", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.object.osc", "OSC 2.0 对象状态", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.structure.crc", "CRC 2.0 调用关系", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.structure.eoc", "EOC 2.0 异常语义", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.structure.cgo", "CGO 跨层图优化", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.metadata.msc", "MSC 2.0 元数据语义", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.evolution.mse", "MSE 2.0 多版本演化", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.evolution.pgm", "PGM 多态生成策略", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.evolution.bdi", "BDI 构建差异智能", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.verification.sce", "SCE 语义等价验证", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.assessment.sra", "SRA 结构恢复抗性", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261220", "pumpTechnology.compatibilityEngine.acf", "ACF 自适应兼容", "bool", "false", "0", "0"},
 
         {"适配 / 报告 / 许可", "silentShield", "SilentShield 静默加固", "bool", "false", "0", "0"},
         {"适配 / 报告 / 许可", "silentShieldReport", "SilentShield 报告路径", "text", "", "0", "0"},

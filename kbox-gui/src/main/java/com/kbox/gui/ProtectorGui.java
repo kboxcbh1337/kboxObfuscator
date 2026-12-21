@@ -169,6 +169,27 @@ public final class ProtectorGui {
         }
     }
 
+    private volatile String currentWorkDir = "";
+
+    private String reportTextForUi() {
+        String txt = readWorkFile("protection-report.txt");
+        if (!txt.isEmpty()) return txt;
+        return "";
+    }
+
+    private String readWorkFile(String name) {
+        String w = currentWorkDir;
+        if (w == null || w.isEmpty()) return "";
+        Path p = Paths.get(w).resolve(name);
+        try {
+            if (java.nio.file.Files.isRegularFile(p)) {
+                String s = new String(java.nio.file.Files.readAllBytes(p), StandardCharsets.UTF_8);
+                return s.length() > 24000 ? s.substring(0, 24000) : s;
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
     /** 状态轮询：runId 用于客户端丢弃过期响应；since 拉增量日志。 */
     private void routeState(HttpExchange ex) throws IOException {
         String q = ex.getRequestURI().getQuery() == null ? "" : ex.getRequestURI().getQuery();
@@ -183,6 +204,10 @@ public final class ProtectorGui {
           .append(",\"summary\":").append(esc(summary))
           .append(",\"error\":").append(esc(error))
           .append(",\"running\":").append(running)
+          .append(",\"reportText\":").append(esc(reportTextForUi()))
+          .append(",\"vmpCoverage\":").append(esc(readWorkFile("vmp-coverage.txt")))
+          .append(",\"jnicCoverage\":").append(esc(readWorkFile("jnic-coverage.txt")))
+          .append(",\"pumpReport\":").append(esc(readWorkFile("pump-technology-report.txt")))
           .append(",\"entries\":[");
         boolean first = true;
         for (LogEntry e : ring) {
@@ -468,6 +493,7 @@ public final class ProtectorGui {
             Path workDir = Paths.get(out).getParent() == null
                     ? Paths.get(".")
                     : Paths.get(out).getParent().resolve("kbox-work");
+            currentWorkDir = workDir.toAbsolutePath().toString();
             new ProtectionPipeline(Paths.get(in), Paths.get(out), p, workDir).run();
             status = "done";
             summary = "输出：" + out;
@@ -590,6 +616,24 @@ public final class ProtectorGui {
         p.setKryptonXCryptography(jbool(o, "kxCrypto", true));
         p.setKryptonXAuthorization(jbool(o, "kxAuthz", true));
         p.setKryptonXLeakage(jbool(o, "kxLeakage", true));
+        // NextGen20261220 pump-technology controls.
+        p.setCfgGraphDispatcher(jbool(o, "cfgGraph", jbool(o, "pumpTechnology.cfg.graphDispatcher", true)));
+        p.setPumpEnabled(jbool(o, "pumpEnabled", false));
+        p.setPumpStrictMode(jbool(o, "pumpStrict", true));
+        p.setPumpSpt(jbool(o, "pumpSpt", false));
+        p.setPumpDft(jbool(o, "pumpDft", false));
+        p.setPumpTsc(jbool(o, "pumpTsc", false));
+        p.setPumpOsc(jbool(o, "pumpOsc", false));
+        p.setPumpCrc(jbool(o, "pumpCrc", false));
+        p.setPumpEoc(jbool(o, "pumpEoc", false));
+        p.setPumpMsc(jbool(o, "pumpMsc", false));
+        p.setPumpMse(jbool(o, "pumpMse", false));
+        p.setPumpCgo(jbool(o, "pumpCgo", false));
+        p.setPumpSce(jbool(o, "pumpSce", false));
+        p.setPumpPgm(jbool(o, "pumpPgm", false));
+        p.setPumpSra(jbool(o, "pumpSra", false));
+        p.setPumpAcf(jbool(o, "pumpAcf", false));
+        p.setPumpBdi(jbool(o, "pumpBdi", false));
     }
 
     // ============================================================

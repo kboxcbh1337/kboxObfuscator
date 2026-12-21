@@ -80,6 +80,14 @@ public final class TypeConfusionObfuscator {
             new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger refletced =
             new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger changedMethods =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Number of methods changed in the most recent apply() invocation. */
+    public int changedMethods() { return changedMethods.get(); }
+
+    /** Number of actual relay rewrites (int/reference/reflection) performed. */
+    public int rewritesApplied() { return intRelayed.get() + refRelayed.get() + refletced.get(); }
 
     public TypeConfusionObfuscator(ClassGraph graph, ProtectionConfig cfg) {
         this.graph = graph;
@@ -97,6 +105,7 @@ public final class TypeConfusionObfuscator {
         intRelayed.set(0);
         refRelayed.set(0);
         refletced.set(0);
+        changedMethods.set(0);
 
         com.kbox.core.concurrent.ParallelClassProcessor.processAll(graph, cfg, this::perClass,
                 cfg.getParallelThreads());
@@ -142,6 +151,7 @@ public final class TypeConfusionObfuscator {
 
     private void confuseMethod(ClassNode cn, MethodNode mn) {
         int strength = cfg.getTypeConfusionStrength();
+        int before = intRelayed.get() + refRelayed.get() + refletced.get();
         // (1) int exception arg-relay on random constant literals.
         if (strength >= 1) {
             relayIntLiterals(mn, strength >= 2 ? 3 : 1);
@@ -154,8 +164,11 @@ public final class TypeConfusionObfuscator {
         if (strength >= 3) {
             reflectStaticIntCalls(cn, mn);
         }
-        // Mark for CF-modified (writer rebuilds frames/sizes for the new handlers).
-        graph.markCfModified(cn.name);
+        int after = intRelayed.get() + refRelayed.get() + refletced.get();
+        if (after > before) {
+            changedMethods.incrementAndGet();
+            graph.markCfModified(cn.name);
+        }
     }
 
     // ------------------------------------------------------------------

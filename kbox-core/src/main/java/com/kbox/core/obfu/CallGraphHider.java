@@ -89,20 +89,26 @@ public final class CallGraphHider {
         // Opaque predicate: two distinct constants that the verifier folds.
         int a = RNG.nextInt(1_000_000);
         int b = a + 1; // guaranteed unequal -> branch never taken to decoy
-        // a != b always, so IF_ICMPEQ to skip is never taken -> decoy is dead.
+        // a != b always, and IF_ICMPNE is always true: jump over the decoy body.
+        // The previous IF_ICMPEQ was inverted and actually executed the decoy call.
         org.objectweb.asm.tree.LabelNode skipLabel = new org.objectweb.asm.tree.LabelNode();
         l.add(new LdcInsnNode(a));
         l.add(new LdcInsnNode(b));
-        l.add(new org.objectweb.asm.tree.JumpInsnNode(Opcodes.IF_ICMPEQ, skipLabel));
+        l.add(new org.objectweb.asm.tree.JumpInsnNode(Opcodes.IF_ICMPNE, skipLabel));
         // Dead region: call decoy (returns Object), POP, then jump to skip.
         l.add(new MethodInsnNode(Opcodes.INVOKESTATIC, decoyPrefix, "decoy$"
                 + (RNG.nextInt(8)), "()Ljava/lang/Object;", false));
         l.add(new InsnNode(Opcodes.POP));
         l.add(skipLabel);
 
-        // Insert at the very start.
+        // Insert at the very start. The guarded decoy pushes two ints before
+        // IF_ICMPNE consumes them, so maxStack must cover depth 2 immediately.
+        // JNIC/VMP capture mn.maxStack before packaging; stale maxStack makes
+        // their strict frame checks reject otherwise valid methods.
         AbstractInsnNode first = mn.instructions.getFirst();
         mn.instructions.insertBefore(first, l);
+        mn.maxStack = Math.max(mn.maxStack, 2);
+        mn.maxLocals = Math.max(mn.maxLocals, 0);
         return 1;
     }
 

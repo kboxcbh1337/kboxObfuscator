@@ -95,10 +95,37 @@ public final class KBoxLog {
         void onComplete(String summary);
     }
 
+    /**
+     * NextGen1219: append-only stage observers. Separate from the single
+     * ProgressListener so a build-report recorder can watch every stage without
+     * displacing the GUI listener. Observers must be cheap and never throw.
+     */
+    public interface StageObserver {
+        void onStage(int stage, int total, String name);
+    }
+
+    private static final java.util.List<StageObserver> STAGE_OBSERVERS =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+    public static void addStageObserver(StageObserver o) {
+        if (o != null) STAGE_OBSERVERS.add(o);
+    }
+
+    public static void removeStageObserver(StageObserver o) {
+        if (o != null) STAGE_OBSERVERS.remove(o);
+    }
+
     /** Notifies the listener that a new stage has begun. */
     public static void stage(int stage, int total, String name) {
         info("pipeline", ">>> Stage " + stage + "/" + total + ": " + name);
         if (listener != null) listener.onStage(stage, total, name);
+        for (StageObserver o : STAGE_OBSERVERS) {
+            try {
+                o.onStage(stage, total, name);
+            } catch (Throwable ignored) {
+                // A report recorder must never break the pipeline.
+            }
+        }
     }
 
     /** Notifies the listener of progress within the current stage. */

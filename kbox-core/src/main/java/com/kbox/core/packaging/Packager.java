@@ -1011,6 +1011,8 @@ public final class Packager {
             if (nativeCryptoBlob != null) {
                 putEntry(out, clsRoot + "META-INF/kbox/native-crypto.bin", nativeCryptoBlob);
                 rtCount += injectOne(out, clsRoot, "com/kbox/runtime/NativeCrypto", rtInjected, graph);
+                rtCount += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec", rtInjected, graph);
+                rtCount += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", rtInjected, graph);
                 rtCount += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20", rtInjected, graph);
                 rtCount += injectOne(out, clsRoot, "com/kbox/runtime/KbnlKey", rtInjected, graph);
                 KBoxLog.info(TAG, "Wrote packed native crypto blob ("
@@ -1589,6 +1591,10 @@ public final class Packager {
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/BfResourceHandler", rtInjected, graph, bootObs);
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/BfResourceConnection", rtInjected, graph, bootObs);
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/NativeLoader", rtInjected, graph, bootObs);
+            // NativeLoader.unpack() delegates to KbnlCodec (v2 AEAD + legacy v1),
+            // which needs ChaCha20Poly1305 + ChaCha20 alongside KbnlKey.
+            rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/KbnlCodec", rtInjected, graph, bootObs);
+            rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", rtInjected, graph, bootObs);
             // NativeLoader.unpack() needs KbnlKey.derive() before the blob is
             // decodable, so KbnlKey must also ship as a plain boot class.
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/KbnlKey", rtInjected, graph, bootObs);
@@ -1656,7 +1662,16 @@ public final class Packager {
                                           ClassGraph graph, java.util.Set<String> injected) throws IOException {
         int count = 0;
         count += injectOne(out, clsRoot, "com/kbox/runtime/NativeLoader", injected, graph);
-        // NativeLoader.unpack() derives the KBNL container key at runtime via
+        // NativeLoader.unpack() now delegates to KbnlCodec (v2 AEAD + legacy v1
+        // compatibility), which needs ChaCha20Poly1305, KbnlKey and ChaCha20.
+        count += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec", injected, graph);
+        count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", injected, graph);
+        // NAT-15: nested runtime classes are SEPARATE class-file entries. Emitting
+        // only the outer class leaves the JVM with NoClassDefFoundError on first
+        // use inside the native-blob unpack path (proven: JNIC v4 protected jar
+        // failed with UnsatisfiedLinkError caused by PolyState being absent).
+        count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", injected, graph);
+        count += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec$Opened", injected, graph);
         // KbnlKey.derive(blobSalt); KbnlKey is a hard dep of the loader and must
         // ride beside it (the blob is not yet decodable at that point).
         count += injectOne(out, clsRoot, "com/kbox/runtime/KbnlKey", injected, graph);
@@ -1670,6 +1685,7 @@ public final class Packager {
         // JNIC is enabled. ChaCha20 guards the loader keystream path.
         count += injectOne(out, clsRoot, "com/kbox/runtime/JnicIndy", injected, graph);
         count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20", injected, graph);
+        count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20$Keystream", injected, graph);
         return count;
     }
 
@@ -2542,6 +2558,34 @@ public final class Packager {
             count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20", injected, graph);
             count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20$Keystream", injected, graph);
         }
+            if (cfg.getVmpIsa() >= 2) {
+                // NextGen1219 VMP 2.0: independent KBX2 authenticated interpreter.
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2$1", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2$Cell", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2$Fault", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2$MethodRef", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2$Program", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2$ResolvedField", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2$V2Method", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20$Keystream", injected, graph);
+            }
+            if (cfg.getVmpIsa() >= 3) {
+                // V3 independent register-machine runtime + AEAD dependencies.
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$Fault", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$V3Method", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$Regs", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$Handler", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$Program", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$ResolvedField", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$MethodRef", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$CompiledV3", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", injected, graph);
+            }
         // BFVM full virtualization runtime: BfRuntime.call is referenced by every
         // BFVM-transformed method stub, and it (transitively) needs BfInterpreter
         // (decode the BF program), VmCore (+ nested State/Cursor/Uninitialized) and
@@ -2690,6 +2734,32 @@ public final class Packager {
             count += collectOne(classes, graph, "com/kbox/runtime/BfInterpreter$BfRng", true);
             // Native seam referenced by VmpInterpreter.execute(); must ride along.
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterNative", true);
+        }
+        if (cfg.getVmpIsa() >= 2) {
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$1", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$Cell", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$Fault", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$MethodRef", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$Program", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$ResolvedField", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$V2Method", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305$PolyState", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20$Keystream", true);
+        }
+        if (cfg.getVmpIsa() >= 3) {
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$Fault", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$V3Method", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$Regs", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$Handler", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$Program", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$ResolvedField", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$MethodRef", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$CompiledV3", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305", true);
+            count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305$PolyState", true);
         }
         // BFVM runtime: BfRuntime.call is referenced by every virtualized method stub;
         // in the BF blob variant the runtime rides inside the payload so it resolves via

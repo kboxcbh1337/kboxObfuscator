@@ -173,33 +173,27 @@ public final class NativePacker {
         // cross-blob dispersion.
         int domainTag = com.kbox.runtime.KbnlKey.newDomainTag();
         // Key is NOT stored in the blob; it is derived at run time from the
-        // random blobSalt + tag + hardware factor (KbnlKey.derive). A static scan
+        // random blobSalt + tag + per-build seed (KbnlKey.derive). A static scan
         // of the jar cannot extract a clean key alongside the PE.
         byte[] key = com.kbox.runtime.KbnlKey.derive(domainTag, blobSalt);
-        byte[] cipher = com.kbox.runtime.ChaCha20.process(key, nonce, 0L, compressed);
-        // Header layout (68 bytes):
-        //   magic[4] | blobSalt[32] | nonce[12] | counter[8] | compLen[4] |
-        //   rawLen[4] | domainTag[4] | ciphertext
-        byte[] blob = new byte[68 + cipher.length];
-        int p = 0;
-        // Masked magic (NOT the ASCII "KBNL") — see KbnlKey.isKbnl, so the header
-        // bytes can't be fingerprint-grepped; readers use the same masked bytes.
-        blob[p++] = com.kbox.runtime.KbnlKey.kbnlMagicByte(0);
-        blob[p++] = com.kbox.runtime.KbnlKey.kbnlMagicByte(1);
-        blob[p++] = com.kbox.runtime.KbnlKey.kbnlMagicByte(2);
-        blob[p++] = com.kbox.runtime.KbnlKey.kbnlMagicByte(3);
-        System.arraycopy(blobSalt, 0, blob, p, 32); p += 32;
-        System.arraycopy(nonce, 0, blob, p, 12); p += 12;
-        // counter (8 bytes, little-endian) = 0
-        for (int i = 0; i < 8; i++) blob[p++] = 0;
-        writeIntLE(blob, p, compressed.length); p += 4;
-        writeIntLE(blob, p, raw.length); p += 4;
-        writeIntLE(blob, p, domainTag); p += 4;
-        System.arraycopy(cipher, 0, blob, p, cipher.length);
+        byte[] blob;
+        try {
+            // v2 authenticated container: ChaCha20-Poly1305 (RFC 8439), the
+            // whole header is AAD, 16-byte tag appended. Layout:
+            //   magic[4] | version[1] | suite[1] | flags[2] | blobSalt[32] |
+            //   nonce[12] | counter[8] | compLen[4] | rawLen[4] | domainTag[4] |
+            //   ciphertext | tag[16]
+            blob = com.kbox.runtime.KbnlCodec.seal(key, nonce, blobSalt,
+                    domainTag, compressed, raw.length);
+        } finally {
+            // Wipe build-side plaintext intermediates once sealed.
+            java.util.Arrays.fill(key, (byte) 0);
+            java.util.Arrays.fill(compressed, (byte) 0);
+        }
         KBoxLog.info(TAG, "Packed native lib: raw=" + raw.length
                 + " compressed=" + compressed.length + " (ratio "
                 + String.format("%.0f%%", 100.0 * compressed.length / Math.max(1, raw.length))
-                + ") encrypted=" + blob.length + " domainTag=" + domainTag);
+                + ") encrypted=" + blob.length + " domainTag=" + domainTag + " aead=v2");
         return new Packed(blob, raw.length, compressed.length);
     }
 

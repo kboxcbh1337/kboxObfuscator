@@ -4,8 +4,15 @@ import com.kbox.core.KBoxException;
 import com.kbox.core.log.KBoxLog;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.FrameNode;
+import org.objectweb.asm.tree.LabelNode;
+import org.objectweb.asm.tree.LineNumberNode;
+import org.objectweb.asm.tree.LocalVariableNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -32,6 +39,10 @@ public final class VmpMethodInjector {
     private static final String TAG = "vmp";
     private static final String INTERPRETER = "com/kbox/runtime/VmpInterpreter";
     private static final String INTERPRETER_METHOD = "com/kbox/runtime/VmpInterpreter$VmpMethod";
+    private static final String INTERPRETER_V2 = "com/kbox/runtime/VmpInterpreterV2";
+    private static final String INTERPRETER_V2_METHOD = "com/kbox/runtime/VmpInterpreterV2$V2Method";
+    private static final String INTERPRETER_V3 = "com/kbox/runtime/VmpInterpreterV3";
+    private static final String INTERPRETER_V3_METHOD = "com/kbox/runtime/VmpInterpreterV3$V3Method";
     private static final SecureRandom VMP_RNG = new SecureRandom();
 
     /** BrainfuckShield 强度（0=off）。>0 时每个 VMP 方法的密文流被重编码成磁带程序。 */
@@ -221,6 +232,173 @@ public final class VmpMethodInjector {
         }
     }
 
+    /** Encrypted KBX2 container plus every descriptor needed to rebuild V2Method. */
+    static final class EncryptedV2Program {
+        final byte[] cipher;
+        final byte[] wrappedKey;
+        final byte[] nonce;
+        final byte[] tag;
+        final String owner;
+        final String name;
+        final String desc;
+        final int maxLocals;
+        final int maxStack;
+        final int argCount;
+        final int retSort;
+        final int[] argSorts;
+        EncryptedV2Program(byte[] cipher, byte[] wrappedKey, byte[] nonce, byte[] tag,
+                           String owner, String name, String desc,
+                           int maxLocals, int maxStack, int argCount, int retSort, int[] argSorts) {
+            this.cipher = cipher; this.wrappedKey = wrappedKey; this.nonce = nonce; this.tag = tag;
+            this.owner = owner; this.name = name; this.desc = desc;
+            this.maxLocals = maxLocals; this.maxStack = maxStack;
+            this.argCount = argCount; this.retSort = retSort; this.argSorts = argSorts;
+        }
+    }
+
+    /**
+     * Encrypts the complete KBX2 plaintext container with ChaCha20-Poly1305.
+     * The 32-byte data key is random per method and wrapped with AES-GCM under
+     * the per-build product master; only the wrapped key ships in the class.
+     * AAD binds owner/name/desc/frame metadata so any relocation or metadata
+     * edit fails authentication before parsing.
+     */
+    static EncryptedV2Program encryptV2(VmpTranslator.Result r, String owner, String name, String desc) {
+        if (r.isaVersion != VmpOpV2.VERSION) {
+            throw new KBoxException("encryptV2 received ISA " + r.isaVersion);
+        }
+        byte[] plain = VmpV2Container.encode(r);
+        byte[] key = new byte[32];
+        VMP_RNG.nextBytes(key);
+        byte[] nonce = new byte[com.kbox.runtime.ChaCha20Poly1305.NONCE_LEN];
+        VMP_RNG.nextBytes(nonce);
+        byte[] wrappedKey = com.kbox.runtime.HardwareKeyRing.aesGcmEncrypt(
+                com.kbox.runtime.HardwareKeyRing.vmpMaster(), key);
+        if (wrappedKey == null) {
+            java.util.Arrays.fill(key, (byte) 0);
+            java.util.Arrays.fill(plain, (byte) 0);
+            throw new KBoxException("V2 key wrapping failed (AES-GCM unavailable)");
+        }
+        Type[] argTypes = Type.getArgumentTypes(desc);
+        int[] argSorts = new int[argTypes.length];
+        for (int i = 0; i < argTypes.length; i++) argSorts[i] = argTypes[i].getSort();
+        byte[] aad = com.kbox.runtime.VmpInterpreterV2.buildAad(
+                owner, name, desc, r.maxLocals, r.maxStack, r.argCount, r.retSort, argSorts);
+        byte[] cipher = new byte[plain.length];
+        byte[] tag = new byte[com.kbox.runtime.ChaCha20Poly1305.TAG_LEN];
+        try {
+            com.kbox.runtime.ChaCha20Poly1305.seal(key, nonce, aad, 0, aad.length,
+                    plain, 0, plain.length, cipher, 0, tag, 0);
+        } finally {
+            java.util.Arrays.fill(key, (byte) 0);
+            java.util.Arrays.fill(plain, (byte) 0);
+        }
+        return new EncryptedV2Program(cipher, wrappedKey, nonce, tag, owner, name, desc,
+                r.maxLocals, r.maxStack, r.argCount, r.retSort, argSorts);
+    }
+
+    /** Encrypted KBX3 container plus every descriptor needed to rebuild V3Method. */
+    static final class EncryptedV3Program {
+        final byte[] cipher;
+        final byte[] wrappedKey;
+        final byte[] nonce;
+        final byte[] tag;
+        final String owner;
+        final String name;
+        final String desc;
+        final int maxLocals;
+        final int maxStack;
+        final int argCount;
+        final int retSort;
+        final int[] argSorts;
+        final int registerCount;
+        EncryptedV3Program(byte[] cipher, byte[] wrappedKey, byte[] nonce, byte[] tag,
+                           String owner, String name, String desc,
+                           int maxLocals, int maxStack, int argCount, int retSort,
+                           int[] argSorts, int registerCount) {
+            this.cipher = cipher; this.wrappedKey = wrappedKey; this.nonce = nonce; this.tag = tag;
+            this.owner = owner; this.name = name; this.desc = desc;
+            this.maxLocals = maxLocals; this.maxStack = maxStack;
+            this.argCount = argCount; this.retSort = retSort;
+            this.argSorts = argSorts; this.registerCount = registerCount;
+        }
+    }
+
+    /** Seals a KBX3 register-machine container and binds frame metadata by AEAD AAD. */
+    static EncryptedV3Program encryptV3(VmpTranslator.Result r, String owner, String name, String desc) {
+        if (r.isaVersion != VmpOpV3.VERSION) {
+            throw new KBoxException("encryptV3 received ISA " + r.isaVersion);
+        }
+        if (r.registerCount != r.maxLocals + r.maxStack + VmpTranslatorV3.SCRATCH_REGISTERS) {
+            throw new KBoxException("V3 registerCount metadata disagrees with frame");
+        }
+        byte[] plain = VmpV3Container.encode(r);
+        byte[] key = new byte[32];
+        VMP_RNG.nextBytes(key);
+        byte[] nonce = new byte[com.kbox.runtime.ChaCha20Poly1305.NONCE_LEN];
+        VMP_RNG.nextBytes(nonce);
+        byte[] wrappedKey = com.kbox.runtime.HardwareKeyRing.aesGcmEncrypt(
+                com.kbox.runtime.HardwareKeyRing.vmpMaster(), key);
+        if (wrappedKey == null) {
+            java.util.Arrays.fill(key, (byte) 0);
+            java.util.Arrays.fill(plain, (byte) 0);
+            throw new KBoxException("V3 key wrapping failed (AES-GCM unavailable)");
+        }
+        Type[] argTypes = Type.getArgumentTypes(desc);
+        int[] argSorts = new int[argTypes.length];
+        for (int i = 0; i < argTypes.length; i++) {
+            argSorts[i] = V3Sort.fromAsmType(argTypes[i]);
+        }
+        int retSort = V3Sort.fromAsmReturnType(Type.getReturnType(desc));
+        byte[] aad = com.kbox.runtime.VmpInterpreterV3.buildAad(
+                owner, name, desc, r.registerCount, r.maxLocals, r.maxStack,
+                r.argCount, retSort, argSorts);
+        byte[] cipher = new byte[plain.length];
+        byte[] tag = new byte[com.kbox.runtime.ChaCha20Poly1305.TAG_LEN];
+        try {
+            com.kbox.runtime.ChaCha20Poly1305.seal(key, nonce, aad, 0, aad.length,
+                    plain, 0, plain.length, cipher, 0, tag, 0);
+        } finally {
+            java.util.Arrays.fill(key, (byte) 0);
+            java.util.Arrays.fill(plain, (byte) 0);
+        }
+        return new EncryptedV3Program(cipher, wrappedKey, nonce, tag, owner, name, desc,
+                r.maxLocals, r.maxStack, r.argCount, retSort, argSorts, r.registerCount);
+    }
+
+    /**
+     * V3 runtime type-sort vocabulary: ASM's primitive and reference sorts
+     * align (ARRAY=9, OBJECT=10), while VOID=0 remains valid only for return
+     * metadata. Keeping conversion at the injector boundary makes metadata
+     * and the AEAD AAD agree with the runtime validator.
+     */
+    static final class V3Sort {
+        private V3Sort() {}
+
+        static int fromAsmType(Type t) {
+            if (t == null) throw new IllegalArgumentException("V3 sort type is null");
+            switch (t.getSort()) {
+                case Type.BOOLEAN: return 1;
+                case Type.CHAR: return 2;
+                case Type.BYTE: return 3;
+                case Type.SHORT: return 4;
+                case Type.INT: return 5;
+                case Type.FLOAT: return 6;
+                case Type.LONG: return 7;
+                case Type.DOUBLE: return 8;
+                case Type.ARRAY: return 9;
+                case Type.OBJECT: return 10;
+                default: throw new IllegalArgumentException("unsupported V3 sort " + t.getSort() + " for " + t);
+            }
+        }
+
+        static int fromAsmReturnType(Type t) {
+            if (t == null) throw new IllegalArgumentException("V3 return type is null");
+            if (t.getSort() == Type.VOID) return 0;
+            return fromAsmType(t);
+        }
+    }
+
     static EncryptedProgram encrypt(VmpTranslator.Result r) {
         return encrypt(r, 0, 0, "");
     }
@@ -319,43 +497,204 @@ public final class VmpMethodInjector {
     public java.util.Set<String> rewrite(ClassNode cn, Map<String, VmpTranslator.Result> perMethod) {
         java.util.Set<String> injected = new java.util.HashSet<>();
         // Interfaces cannot host the mutable `$vmp_*` state this pass injects:
-        // every interface field MUST be `public static final`, and the JVM rejects
-        // anything else while parsing the class:
-        //   ClassFormatError: Illegal field modifiers in class <iface>: 0xA
-        // (0xA = private|static; seen on com/formdev/flatlaf/FlatSystemProperties,
-        // a FlatLaf interface that holds constants only). Static methods with
-        // bodies are legal in an interface since Java 8, so this is a real case —
-        // leave those methods as ordinary Java and drop them from the VMP plan.
+        // every interface field MUST be `public static final` (JVMS 4.5).
         if ((cn.access & (Opcodes.ACC_INTERFACE | 0x2000 /* ACC_ANNOTATION */)) != 0) {
             perMethod.keySet().removeIf(k -> k.startsWith(cn.name + "#"));
             return injected;
         }
+
+        // Pre-validation: drop methods that can never be rewritten safely so a
+        // single ineligible method cannot force the whole class to roll back.
+        for (MethodNode mn : new java.util.ArrayList<>(cn.methods)) {
+            String key = cn.name + "#" + mn.name + "#" + mn.desc;
+            VmpTranslator.Result r = perMethod.get(key);
+            if (r == null) continue;
+            if ((mn.access & (Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT)) != 0) {
+                perMethod.remove(key);
+                continue;
+            }
+            if (r.isaVersion == 2) {
+                String reason = v2IneligibleReason(mn);
+                if (reason != null) {
+                    KBoxLog.warn(TAG, "V2 VMP ineligible for " + key + ": " + reason);
+                    perMethod.remove(key);
+                }
+            }
+            if (r.isaVersion == 3) {
+                String reason = v3IneligibleReason(mn);
+                if (reason != null) {
+                    KBoxLog.warn(TAG, "V3 VMP ineligible for " + key + ": " + reason);
+                    perMethod.remove(key);
+                }
+            }
+        }
+
+        // Class-level transaction snapshot: fields, method list and every
+        // method's code attribute. Any injection failure restores the whole
+        // class so no half-virtualized class is ever emitted.
+        java.util.List<FieldNode> origFields = new java.util.ArrayList<>(cn.fields);
+        java.util.List<MethodNode> origMethods = new java.util.ArrayList<>(cn.methods);
+        java.util.List<MethodSnapshot> snapshots = new java.util.ArrayList<>();
+        for (MethodNode m : origMethods) snapshots.add(new MethodSnapshot(m));
+
         @SuppressWarnings("unchecked")
         java.util.List<MethodNode> snapshot = new java.util.ArrayList<>(cn.methods);
         int idx = 0;
+        boolean rollback = false;
+        String failedKey = null;
+        String failure = null;
         for (MethodNode mn : snapshot) {
             String key = cn.name + "#" + mn.name + "#" + mn.desc;
             VmpTranslator.Result r = perMethod.get(key);
             if (r == null) continue;
-            // Hard invariant: never re-wrap a native/abstract method — a native
-            // method carrying a Code attribute is rejected by the JVM at load time.
             if ((mn.access & (Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT)) != 0) {
                 perMethod.remove(key);
                 continue;
             }
             try {
-                // Encrypt the VMP program before storing in class fields.
-                EncryptedProgram ep = encrypt(r, bfLevel, bfBuildSalt, key);
-                inject(cn, mn, ep, idx);
+                if (r.isaVersion == 1) {
+                    EncryptedProgram ep = encrypt(r, bfLevel, bfBuildSalt, key);
+                    inject(cn, mn, ep, idx);
+                } else if (r.isaVersion == 2) {
+                    if (bfLevel > 0) {
+                        throw new KBoxException("BrainfuckShield is only compatible with VMP ISA 1");
+                    }
+                    String reason = v2IneligibleReason(mn);
+                    if (reason != null) throw new KBoxException(reason);
+                    EncryptedV2Program ep = encryptV2(r, cn.name, mn.name, mn.desc);
+                    injectV2(cn, mn, ep, idx);
+                } else if (r.isaVersion == 3) {
+                    if (bfLevel > 0) {
+                        throw new KBoxException("BrainfuckShield is only compatible with VMP ISA 1");
+                    }
+                    String reason = v3IneligibleReason(mn);
+                    if (reason != null) throw new KBoxException(reason);
+                    if (r.registerCount != r.maxLocals + r.maxStack + VmpTranslatorV3.SCRATCH_REGISTERS) {
+                        throw new KBoxException("V3 registerCount metadata disagrees with frame");
+                    }
+                    EncryptedV3Program ep = encryptV3(r, cn.name, mn.name, mn.desc);
+                    injectV3(cn, mn, ep, idx);
+                } else {
+                    throw new KBoxException("Unsupported VMP ISA version " + r.isaVersion);
+                }
                 injected.add(key);
                 idx++;
-            } catch (Exception e) {
-                KBoxLog.warn(TAG, "VMP inject failed for " + key + ": " + e.getMessage()
-                        + " (falling back to obfuscation)");
-                perMethod.remove(key);
+            } catch (Throwable e) {
+                rollback = true;
+                failedKey = key;
+                failure = e.getClass().getSimpleName() + ": " + e.getMessage();
+                break;
             }
         }
+        if (rollback) {
+            KBoxLog.warn(TAG, "VMP class transaction rolled back for " + cn.name
+                    + " at " + failedKey + ": " + failure);
+            // Restore fields and methods list first, then each code attribute.
+            cn.fields.clear();
+            cn.fields.addAll(origFields);
+            cn.methods.clear();
+            cn.methods.addAll(origMethods);
+            for (MethodSnapshot snap : snapshots) snap.restore();
+            injected.clear();
+            perMethod.keySet().removeIf(k -> k.startsWith(cn.name + "#"));
+        }
         return injected;
+    }
+
+    private static String v2IneligibleReason(MethodNode mn) {
+        if (mn.name.equals("<init>") || mn.name.equals("<clinit>")) {
+            return "V2 cannot virtualize constructors or class initializers";
+        }
+        if ((mn.access & (Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT)) != 0) {
+            return "native/abstract method has no Code attribute";
+        }
+        String key = mn.name + mn.desc;
+        try {
+            if (!VmpTranslatorV2.isSupported(mn)) {
+                return "method uses an instruction outside the V2 ISA support matrix";
+            }
+        } catch (Throwable t) {
+            return "V2 support analysis failed: " + t.getMessage();
+        }
+        return null;
+    }
+
+    private static String v3IneligibleReason(MethodNode mn) {
+        if (mn.name.equals("<init>") || mn.name.equals("<clinit>")) {
+            return "V3 cannot virtualize constructors or class initializers";
+        }
+        if ((mn.access & (Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT)) != 0) {
+            return "native/abstract method has no Code attribute";
+        }
+        try {
+            String reason = VmpTranslatorV3.ineligibilityReason(mn);
+            return reason == null ? null : "V3 ineligible: " + reason;
+        } catch (Throwable t) {
+            return "V3 support analysis failed: " + t.getMessage();
+        }
+    }
+
+    /** Transactional snapshot of a single method's Code attribute. */
+    private static final class MethodSnapshot {
+        private final MethodNode mn;
+        private final AbstractInsnNode[] insns;
+        private final TryCatchBlockNode[] tryCatch;
+        private final java.util.List<LocalVariableNode> localVars;
+        private final int maxStack;
+        private final int maxLocals;
+        private final java.util.List<org.objectweb.asm.tree.AnnotationNode> visibleAnnotations;
+        private final java.util.List<org.objectweb.asm.tree.AnnotationNode> invisibleAnnotations;
+        private final java.util.List<org.objectweb.asm.tree.TypeAnnotationNode> visibleTypeAnnotations;
+        private final java.util.List<org.objectweb.asm.tree.TypeAnnotationNode> invisibleTypeAnnotations;
+        private final java.util.List<org.objectweb.asm.tree.LocalVariableAnnotationNode> visibleLocalVariableAnnotations;
+        private final java.util.List<org.objectweb.asm.tree.LocalVariableAnnotationNode> invisibleLocalVariableAnnotations;
+
+        MethodSnapshot(MethodNode mn) {
+            this.mn = mn;
+            int n = 0;
+            for (AbstractInsnNode node = mn.instructions.getFirst(); node != null; node = node.getNext()) n++;
+            this.insns = new AbstractInsnNode[n];
+            int k = 0;
+            for (AbstractInsnNode node = mn.instructions.getFirst(); node != null; node = node.getNext()) {
+                this.insns[k++] = node;
+            }
+            int tc = mn.tryCatchBlocks == null ? 0 : mn.tryCatchBlocks.size();
+            this.tryCatch = new TryCatchBlockNode[tc];
+            for (int i = 0; i < tc; i++) this.tryCatch[i] = mn.tryCatchBlocks.get(i);
+            this.localVars = mn.localVariables == null ? null : new java.util.ArrayList<>(mn.localVariables);
+            this.maxStack = mn.maxStack;
+            this.maxLocals = mn.maxLocals;
+            this.visibleAnnotations = copy(mn.visibleAnnotations);
+            this.invisibleAnnotations = copy(mn.invisibleAnnotations);
+            this.visibleTypeAnnotations = copy(mn.visibleTypeAnnotations);
+            this.invisibleTypeAnnotations = copy(mn.invisibleTypeAnnotations);
+            this.visibleLocalVariableAnnotations = copy(mn.visibleLocalVariableAnnotations);
+            this.invisibleLocalVariableAnnotations = copy(mn.invisibleLocalVariableAnnotations);
+        }
+
+        private static <T> java.util.List<T> copy(java.util.List<T> source) {
+            return source == null ? null : new java.util.ArrayList<T>(source);
+        }
+
+        void restore() {
+            // Restore the original instruction nodes and their original labels.
+            // Reusing the same nodes keeps every LabelNode reference held by
+            // try/catch blocks, line numbers and stack-map frames consistent.
+            mn.instructions.clear();
+            for (AbstractInsnNode node : insns) mn.instructions.add(node);
+            if (mn.tryCatchBlocks == null) mn.tryCatchBlocks = new java.util.ArrayList<>();
+            mn.tryCatchBlocks.clear();
+            for (TryCatchBlockNode block : tryCatch) mn.tryCatchBlocks.add(block);
+            mn.localVariables = localVars == null ? null : new java.util.ArrayList<>(localVars);
+            mn.visibleAnnotations = visibleAnnotations;
+            mn.invisibleAnnotations = invisibleAnnotations;
+            mn.visibleTypeAnnotations = visibleTypeAnnotations;
+            mn.invisibleTypeAnnotations = invisibleTypeAnnotations;
+            mn.visibleLocalVariableAnnotations = visibleLocalVariableAnnotations;
+            mn.invisibleLocalVariableAnnotations = invisibleLocalVariableAnnotations;
+            mn.maxStack = maxStack;
+            mn.maxLocals = maxLocals;
+        }
     }
 
     private void inject(ClassNode cn, MethodNode mn, EncryptedProgram ep, int idx) throws IOException {
@@ -461,6 +800,181 @@ public final class VmpMethodInjector {
         mn.maxLocals = Math.max(mn.maxLocals, localIdx + 2);
     }
 
+    /**
+     * Injects one V2-virtualized method: stores cipher/wrappedKey/nonce/tag as
+     * static byte[] fields, constructs a V2Method in <clinit> (prepended, so
+     * enum/static-init code sees initialized fields), then replaces the body
+     * with a receiver+args boxing stub that calls VmpInterpreterV2.execute.
+     */
+    private void injectV2(ClassNode cn, MethodNode mn, EncryptedV2Program ep, int idx) throws IOException {
+        String cipherField = "$vmpv2_" + idx;
+        String keyField = "$vmpv2key_" + idx;
+        String nonceField = "$vmpv2nonce_" + idx;
+        String tagField = "$vmpv2tag_" + idx;
+        String methodField = "$vmpv2m_" + idx;
+        cn.fields.add(field(cn, cipherField, "[B", true));
+        cn.fields.add(field(cn, keyField, "[B", true));
+        cn.fields.add(field(cn, nonceField, "[B", true));
+        cn.fields.add(field(cn, tagField, "[B", true));
+        cn.fields.add(field(cn, methodField, "L" + INTERPRETER_V2_METHOD + ";", true));
+
+        MethodNode clinit = findOrCreateClinit(cn);
+        MethodNode initBuf = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+        emitByteArrayInit(initBuf, cn.name, cipherField, ep.cipher);
+        emitByteArrayInit(initBuf, cn.name, keyField, ep.wrappedKey);
+        emitByteArrayInit(initBuf, cn.name, nonceField, ep.nonce);
+        emitByteArrayInit(initBuf, cn.name, tagField, ep.tag);
+
+        // NEW V2Method + DUP + 12 constructor arguments.
+        initBuf.visitTypeInsn(Opcodes.NEW, INTERPRETER_V2_METHOD);
+        initBuf.visitInsn(Opcodes.DUP);
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, cipherField, "[B");
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, keyField, "[B");
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, nonceField, "[B");
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, tagField, "[B");
+        initBuf.visitLdcInsn(ep.owner);
+        initBuf.visitLdcInsn(ep.name);
+        initBuf.visitLdcInsn(ep.desc);
+        pushInt(initBuf, ep.maxLocals);
+        pushInt(initBuf, ep.maxStack);
+        pushInt(initBuf, ep.argCount);
+        pushInt(initBuf, ep.retSort);
+        pushInt(initBuf, ep.argSorts.length);
+        initBuf.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_INT);
+        for (int i = 0; i < ep.argSorts.length; i++) {
+            initBuf.visitInsn(Opcodes.DUP);
+            pushInt(initBuf, i);
+            pushInt(initBuf, ep.argSorts[i]);
+            initBuf.visitInsn(Opcodes.IASTORE);
+        }
+        initBuf.visitMethodInsn(Opcodes.INVOKESPECIAL, INTERPRETER_V2_METHOD, "<init>",
+                "([B[B[B[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIII[I)V", false);
+        initBuf.visitFieldInsn(Opcodes.PUTSTATIC, cn.name, methodField, "L" + INTERPRETER_V2_METHOD + ";");
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, methodField, "L" + INTERPRETER_V2_METHOD + ";");
+        initBuf.visitLdcInsn(Type.getObjectType(cn.name));
+        initBuf.visitMethodInsn(Opcodes.INVOKESTATIC, INTERPRETER_V2, "bindOwner",
+                "(L" + INTERPRETER_V2_METHOD + ";Ljava/lang/Class;)V", false);
+        clinit.instructions.insert(initBuf.instructions);
+        clinit.maxStack = Math.max(clinit.maxStack, 20);
+
+        // Stub.
+        Type[] argTypes = Type.getArgumentTypes(mn.desc);
+        Type retType = Type.getReturnType(mn.desc);
+        boolean isStatic = (mn.access & Opcodes.ACC_STATIC) != 0;
+        mn.instructions.clear();
+        if (mn.tryCatchBlocks != null) mn.tryCatchBlocks.clear();
+        mn.localVariables = null;
+        mn.visitFieldInsn(Opcodes.GETSTATIC, cn.name, methodField, "L" + INTERPRETER_V2_METHOD + ";");
+        if (isStatic) mn.visitInsn(Opcodes.ACONST_NULL);
+        else mn.visitVarInsn(Opcodes.ALOAD, 0);
+        pushInt(mn, argTypes.length);
+        mn.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        int localIdx = isStatic ? 0 : 1;
+        for (int i = 0; i < argTypes.length; i++) {
+            mn.visitInsn(Opcodes.DUP);
+            pushInt(mn, i);
+            loadAndBox(mn, argTypes[i], localIdx);
+            localIdx += argTypes[i].getSize();
+            mn.visitInsn(Opcodes.AASTORE);
+        }
+        mn.visitMethodInsn(Opcodes.INVOKESTATIC, INTERPRETER_V2, "execute",
+                "(L" + INTERPRETER_V2_METHOD + ";Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        unboxReturn(mn, retType);
+        mn.maxStack = 8 + argTypes.length;
+        mn.maxLocals = Math.max(mn.maxLocals, localIdx + 2);
+    }
+
+    /** Replaces one method body with an authenticated V3 register-machine stub. */
+    private void injectV3(ClassNode cn, MethodNode mn, EncryptedV3Program ep, int idx) throws IOException {
+        String cipherField = "$vmpv3_" + idx;
+        String keyField = "$vmpv3key_" + idx;
+        String nonceField = "$vmpv3nonce_" + idx;
+        String tagField = "$vmpv3tag_" + idx;
+        String methodField = "$vmpv3m_" + idx;
+        cn.fields.add(field(cn, cipherField, "[B", true));
+        cn.fields.add(field(cn, keyField, "[B", true));
+        cn.fields.add(field(cn, nonceField, "[B", true));
+        cn.fields.add(field(cn, tagField, "[B", true));
+        cn.fields.add(field(cn, methodField, "L" + INTERPRETER_V3_METHOD + ";", true));
+
+        MethodNode clinit = findOrCreateClinit(cn);
+        MethodNode initBuf = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+        emitByteArrayInit(initBuf, cn.name, cipherField, ep.cipher);
+        emitByteArrayInit(initBuf, cn.name, keyField, ep.wrappedKey);
+        emitByteArrayInit(initBuf, cn.name, nonceField, ep.nonce);
+        emitByteArrayInit(initBuf, cn.name, tagField, ep.tag);
+
+        // V3Method(cipher, wrappedKey, nonce, tag, owner, name, desc,
+        //           maxLocals, maxStack, argCount, retSort, argSorts, registerCount)
+        initBuf.visitTypeInsn(Opcodes.NEW, INTERPRETER_V3_METHOD);
+        initBuf.visitInsn(Opcodes.DUP);
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, cipherField, "[B");
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, keyField, "[B");
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, nonceField, "[B");
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, tagField, "[B");
+        initBuf.visitLdcInsn(ep.owner);
+        initBuf.visitLdcInsn(ep.name);
+        initBuf.visitLdcInsn(ep.desc);
+        pushInt(initBuf, ep.maxLocals);
+        pushInt(initBuf, ep.maxStack);
+        pushInt(initBuf, ep.argCount);
+        pushInt(initBuf, ep.retSort);
+        pushInt(initBuf, ep.argSorts.length);
+        initBuf.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_INT);
+        for (int i = 0; i < ep.argSorts.length; i++) {
+            initBuf.visitInsn(Opcodes.DUP);
+            pushInt(initBuf, i);
+            pushInt(initBuf, ep.argSorts[i]);
+            initBuf.visitInsn(Opcodes.IASTORE);
+        }
+        pushInt(initBuf, ep.registerCount);
+        initBuf.visitMethodInsn(Opcodes.INVOKESPECIAL, INTERPRETER_V3_METHOD, "<init>",
+                "([B[B[B[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIII[II)V", false);
+        initBuf.visitFieldInsn(Opcodes.PUTSTATIC, cn.name, methodField, "L" + INTERPRETER_V3_METHOD + ";");
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, methodField, "L" + INTERPRETER_V3_METHOD + ";");
+        initBuf.visitLdcInsn(Type.getObjectType(cn.name));
+        initBuf.visitMethodInsn(Opcodes.INVOKESTATIC, INTERPRETER_V3, "bindOwner",
+                "(L" + INTERPRETER_V3_METHOD + ";Ljava/lang/Class;)V", false);
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, methodField, "L" + INTERPRETER_V3_METHOD + ";");
+        initBuf.visitLdcInsn(cn.name);
+        initBuf.visitMethodInsn(Opcodes.INVOKESTATIC, INTERPRETER_V3, "bindOwnerName",
+                "(L" + INTERPRETER_V3_METHOD + ";Ljava/lang/String;)V", false);
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, methodField, "L" + INTERPRETER_V3_METHOD + ";");
+        initBuf.visitLdcInsn(Type.getObjectType(cn.name));
+        initBuf.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/invoke/MethodHandles", "lookup",
+                "()Ljava/lang/invoke/MethodHandles$Lookup;", false);
+        initBuf.visitInsn(Opcodes.SWAP);
+        initBuf.visitMethodInsn(Opcodes.INVOKESTATIC, INTERPRETER_V3, "bindOwnerLookup",
+                "(L" + INTERPRETER_V3_METHOD + ";Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/Class;)V", false);
+        clinit.instructions.insert(initBuf.instructions);
+        clinit.maxStack = Math.max(clinit.maxStack, 24);
+
+        Type[] argTypes = Type.getArgumentTypes(mn.desc);
+        Type retType = Type.getReturnType(mn.desc);
+        boolean isStatic = (mn.access & Opcodes.ACC_STATIC) != 0;
+        mn.instructions.clear();
+        if (mn.tryCatchBlocks != null) mn.tryCatchBlocks.clear();
+        mn.localVariables = null;
+        mn.visitFieldInsn(Opcodes.GETSTATIC, cn.name, methodField, "L" + INTERPRETER_V3_METHOD + ";");
+        if (isStatic) mn.visitInsn(Opcodes.ACONST_NULL);
+        else mn.visitVarInsn(Opcodes.ALOAD, 0);
+        pushInt(mn, argTypes.length);
+        mn.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        int localIdx = isStatic ? 0 : 1;
+        for (int i = 0; i < argTypes.length; i++) {
+            mn.visitInsn(Opcodes.DUP);
+            pushInt(mn, i);
+            loadAndBox(mn, argTypes[i], localIdx);
+            localIdx += argTypes[i].getSize();
+            mn.visitInsn(Opcodes.AASTORE);
+        }
+        mn.visitMethodInsn(Opcodes.INVOKESTATIC, INTERPRETER_V3, "execute",
+                "(L" + INTERPRETER_V3_METHOD + ";Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        unboxReturn(mn, retType);
+        mn.maxStack = 8 + argTypes.length;
+        mn.maxLocals = Math.max(mn.maxLocals, localIdx + 2);
+    }
+
     /** Finds the class's {@code <clinit>} or creates an empty one. */
     @SuppressWarnings("unchecked")
     private MethodNode findOrCreateClinit(ClassNode cn) {
@@ -477,18 +991,44 @@ public final class VmpMethodInjector {
 
     /** Emits code to initialize a {@code static byte[]} field with literal bytes. */
     private void emitByteArrayInit(MethodNode clinit, String owner, String fieldName, byte[] data) {
+        if (data.length <= 64) {
+            pushInt(clinit, data.length);
+            clinit.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_BYTE);
+            for (int i = 0; i < data.length; i++) {
+                clinit.visitInsn(Opcodes.DUP);
+                pushInt(clinit, i);
+                int v = data[i] & 0xFF;
+                if (v >= 0 && v <= 5) clinit.instructions.add(new org.objectweb.asm.tree.InsnNode(Opcodes.ICONST_0 + v));
+                else if (v <= 127) clinit.instructions.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.BIPUSH, v));
+                else clinit.instructions.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.SIPUSH, v));
+                clinit.visitInsn(Opcodes.BASTORE);
+            }
+            clinit.visitFieldInsn(Opcodes.PUTSTATIC, owner, fieldName, "[B");
+            return;
+        }
+        // Large arrays: allocate directly to the static field, then fill it in
+        // 2048-byte chunks using ISO-8859-1 String constants + System.arraycopy.
+        // This keeps <clinit> code far below the JVM 64KB Code attribute limit.
         pushInt(clinit, data.length);
         clinit.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_BYTE);
-        for (int i = 0; i < data.length; i++) {
-            clinit.visitInsn(Opcodes.DUP);
-            pushInt(clinit, i);
-            int v = data[i] & 0xFF;
-            if (v >= 0 && v <= 5) clinit.instructions.add(new org.objectweb.asm.tree.InsnNode(Opcodes.ICONST_0 + v));
-            else if (v <= 127) clinit.instructions.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.BIPUSH, v));
-            else clinit.instructions.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.SIPUSH, v));
-            clinit.visitInsn(Opcodes.BASTORE);
-        }
         clinit.visitFieldInsn(Opcodes.PUTSTATIC, owner, fieldName, "[B");
+        final int chunk = 2048;
+        for (int off = 0; off < data.length; off += chunk) {
+            int n = Math.min(chunk, data.length - off);
+            char[] chars = new char[n];
+            for (int i = 0; i < n; i++) chars[i] = (char) (data[off + i] & 0xFF);
+            clinit.visitLdcInsn(new String(chars));
+            clinit.visitFieldInsn(Opcodes.GETSTATIC, "java/nio/charset/StandardCharsets", "ISO_8859_1",
+                    "Ljava/nio/charset/Charset;");
+            clinit.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/String", "getBytes",
+                    "(Ljava/nio/charset/Charset;)[B", false);
+            clinit.visitInsn(Opcodes.ICONST_0);
+            clinit.visitFieldInsn(Opcodes.GETSTATIC, owner, fieldName, "[B");
+            pushInt(clinit, off);
+            pushInt(clinit, n);
+            clinit.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "arraycopy",
+                    "(Ljava/lang/Object;ILjava/lang/Object;II)V", false);
+        }
     }
 
     /** Emits code to initialize a {@code static Object[]} field of String literals. */
@@ -513,7 +1053,9 @@ public final class VmpMethodInjector {
         if (v >= -1 && v <= 5) mn.instructions.add(new org.objectweb.asm.tree.InsnNode(Opcodes.ICONST_0 + v));
         else if (v >= Byte.MIN_VALUE && v <= Byte.MAX_VALUE)
             mn.instructions.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.BIPUSH, v));
-        else mn.instructions.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.SIPUSH, v));
+        else if (v >= Short.MIN_VALUE && v <= Short.MAX_VALUE)
+            mn.visitIntInsn(Opcodes.SIPUSH, v);
+        else mn.visitLdcInsn(Integer.valueOf(v));
     }
 
     private void loadAndBox(MethodNode mn, Type t, int localIdx) {

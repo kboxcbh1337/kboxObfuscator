@@ -19,7 +19,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 产物：
 
 ```
-dist/kboxObfuscatorb3.jar      # fat jar（CLI + GUI + core + 依赖）
+dist/kbox-obfuscator-nextgen-NextGen20261220.jar  # fat jar（CLI + GUI + core + 依赖）
 ```
 
 编译目标：

@@ -141,72 +141,165 @@ public final class NativeCompiler {
     }
 
     private Result compileWith(String cc, Path cSource, Path outputDir, String libName) {
-        List<String> cmd = new ArrayList<>();
+        // NAT-16: on Windows, GCC's CRT receives argv in the active ANSI code page,
+        // so a workspace path containing CJK characters is mangled into '?' and
+        // gcc fails with "can't create ... No such file or directory". Stage every
+        // compiler input/output in an ASCII-only temp directory, then copy the
+        // produced library back to outputDir. Paths without non-ASCII characters
+        // are passed through unchanged (zero overhead for ASCII-only workspaces).
         Path libOut = outputDir.resolve(libFileName(libName));
-        cmd.add(cc);
-        cmd.add("-shared");
-        cmd.add("-fPIC");              // ignored by MSVC; harmless on gcc/clang
-        cmd.add("-fvisibility=hidden"); // hide non-JNIEXPORT symbols (only JNI_OnLoad exported)
-        cmd.add("-s");                 // strip .symtab: no static identifier names (leaks KBOX_* table names)
-        cmd.add("-O1");                // -O1 vs -O2: ~2-3x faster gcc, ~same interpreter throughput
-        // 条目 73: LLVM/GCC-level hardening. Stack protector keeps the
-        // interpreter's dispatch frames intact under smash attempts, FORTIFY
-        // turns unchecked libc calls into checked ones, and -fno-plt removes
-        // the PLT indirection that hooking tools patch first.
-        if (!isMsvc(cc)) {
-            for (String f : GCC_HARDEN_CFLAGS) cmd.add(f);
-        }
-        cmd.add("-I"); cmd.add(normalizeJdkInclude());
-        String plat = platformInclude();
-        if (plat != null) {
-            Path p = Paths.get(normalizeJdkInclude()).resolve(plat);
-            cmd.add("-I"); cmd.add(p.toString());
-        }
-        // MSVC uses different syntax; detect and switch.
-        if (isMsvc(cc)) {
-            cmd.clear();
-            cmd.add(cc);
-            cmd.add("/LD");                 // build DLL
-            cmd.add("/O1");                 // /O2 was the JNIC gcc bottleneck; /O1 keeps interp throughput
-            for (String f : MSVC_HARDEN_FLAGS) cmd.add(f);   // stack cookie + CFG
-            cmd.add("/I"); cmd.add(normalizeJdkInclude());
-            if (plat != null) cmd.add("/I:" + normalizeJdkInclude() + "/" + plat);
-            cmd.add(cSource.toString());
-            cmd.add("/Fe:" + libOut.toString());
-        } else {
-            // ELF-only link hardening: RELRO + immediate binding removes the
-            // writable GOT window used by PLT/GOT hijack hooks.
-            if (!isWindows()) {
-                for (String f : GCC_HARDEN_LDFLAGS) cmd.add(f);
-            }
-            cmd.add("-o"); cmd.add(libOut.toString());
-            cmd.add(cSource.toString());
-        }
-        KBoxLog.info(TAG, "Compiling native lib: " + String.join(" ", cmd));
+        boolean stage = needsAsciiStage(cSource, outputDir);
+        Path stageDir = null;
+        Path stageSrc = cSource;
+        Path stageLib = libOut;
         try {
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.redirectErrorStream(true);
-            enrichPath(pb, cc);
-            Process p = pb.start();
-            // Consume output in background thread to avoid pipe deadlock.
-            java.io.ByteArrayOutputStream outBuf = new java.io.ByteArrayOutputStream();
-            Thread drainer = new Thread(() -> {
-                try {
-                    drain(p.getInputStream(), outBuf);
-                } catch (IOException ignored) {}
-            });
-            drainer.start();
-            int code = p.waitFor();
-            drainer.join(5000);
-            String out = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
-            if (code == 0 && Files.exists(libOut)) {
-                KBoxLog.info(TAG, "Native lib built: " + libOut);
-                return new Result(true, libOut, out);
+            if (stage) {
+                stageDir = createAsciiStageDir();
+                stageSrc = stageDir.resolve("source.c");
+                Files.copy(cSource, stageSrc, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                stageLib = stageDir.resolve(libFileName(libName));
             }
-            return new Result(false, null, out);
-        } catch (IOException | InterruptedException e) {
-            return new Result(false, null, "Compile failed: " + e);
+        } catch (IOException e) {
+            return new Result(false, null, "Compile staging failed: " + e);
         }
+        try {
+            List<String> cmd = new ArrayList<>();
+            cmd.add(cc);
+            cmd.add("-shared");
+            cmd.add("-fPIC");              // ignored by MSVC; harmless on gcc/clang
+            cmd.add("-fvisibility=hidden"); // hide non-JNIEXPORT symbols (only JNI_OnLoad exported)
+            cmd.add("-s");                 // strip .symtab: no static identifier names (leaks KBOX_* table names)
+            cmd.add("-O1");                // -O1 vs -O2: ~2-3x faster gcc, ~same interpreter throughput
+            // 条目 73: LLVM/GCC-level hardening. Stack protector keeps the
+            // interpreter's dispatch frames intact under smash attempts, FORTIFY
+            // turns unchecked libc calls into checked ones, and -fno-plt removes
+            // the PLT indirection that hooking tools patch first.
+            if (!isMsvc(cc)) {
+                for (String f : GCC_HARDEN_CFLAGS) cmd.add(f);
+            }
+            cmd.add("-I"); cmd.add(normalizeJdkInclude());
+            String plat = platformInclude();
+            if (plat != null) {
+                Path p = Paths.get(normalizeJdkInclude()).resolve(plat);
+                cmd.add("-I"); cmd.add(p.toString());
+            }
+            // MSVC uses different syntax; detect and switch.
+            if (isMsvc(cc)) {
+                cmd.clear();
+                cmd.add(cc);
+                cmd.add("/LD");                 // build DLL
+                cmd.add("/O1");                 // /O2 was the JNIC gcc bottleneck; /O1 keeps interp throughput
+                for (String f : MSVC_HARDEN_FLAGS) cmd.add(f);   // stack cookie + CFG
+                cmd.add("/I"); cmd.add(normalizeJdkInclude());
+                if (plat != null) cmd.add("/I:" + normalizeJdkInclude() + "/" + plat);
+                cmd.add(stageSrc.toString());
+                cmd.add("/Fe:" + stageLib.toString());
+            } else {
+                // ELF-only link hardening: RELRO + immediate binding removes the
+                // writable GOT window used by PLT/GOT hijack hooks.
+                if (!isWindows()) {
+                    for (String f : GCC_HARDEN_LDFLAGS) cmd.add(f);
+                }
+                cmd.add("-o"); cmd.add(stageLib.toString());
+                cmd.add(stageSrc.toString());
+            }
+            KBoxLog.info(TAG, "Compiling native lib: " + String.join(" ", cmd));
+            try {
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.redirectErrorStream(true);
+                enrichPath(pb, cc);
+                Process p = pb.start();
+                // Consume output in background thread to avoid pipe deadlock.
+                java.io.ByteArrayOutputStream outBuf = new java.io.ByteArrayOutputStream();
+                Thread drainer = new Thread(() -> {
+                    try {
+                        drain(p.getInputStream(), outBuf);
+                    } catch (IOException ignored) {}
+                });
+                drainer.start();
+                int code = p.waitFor();
+                drainer.join(5000);
+                String out = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
+                if (code == 0 && Files.exists(stageLib)) {
+                    if (stage) {
+                        Files.copy(stageLib, libOut, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        cleanupStage(stageDir);
+                    }
+                    KBoxLog.info(TAG, "Native lib built: " + libOut);
+                    return new Result(true, libOut, out);
+                }
+                return new Result(false, null, out);
+            } catch (IOException | InterruptedException e) {
+                return new Result(false, null, "Compile failed: " + e);
+            }
+        } finally {
+            if (stageDir != null) cleanupStage(stageDir);
+        }
+    }
+
+    /** True when a compiler-visible path contains characters outside US-ASCII. */
+    private static boolean hasNonAscii(Path p) {
+        String s = p.toAbsolutePath().toString();
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 0x7F) return true;
+        }
+        return false;
+    }
+
+    private static boolean needsAsciiStage(Path cSource, Path outputDir) {
+        if (!isWindows()) return false;
+        return hasNonAscii(cSource) || hasNonAscii(outputDir);
+    }
+
+    /** Creates a private ASCII scratch dir under java.io.tmpdir (falls back to C:\\Windows\\Temp). */
+    private static Path createAsciiStageDir() throws IOException {
+        List<Path> bases = new ArrayList<>();
+        String tmp = System.getProperty("java.io.tmpdir");
+        if (tmp != null) bases.add(Paths.get(tmp));
+        if (isWindows()) {
+            String wt = System.getenv("WINDIR");
+            if (wt != null) bases.add(Paths.get(wt).resolve("Temp"));
+        }
+        for (Path base : bases) {
+            if (base == null || hasNonAscii(base)) continue;
+            try {
+                if (!Files.isDirectory(base)) Files.createDirectories(base);
+                Path d = Files.createTempDirectory(base, "kboxcc_");
+                if (!hasNonAscii(d)) return d;
+            } catch (IOException ignored) {}
+        }
+        throw new IOException("no ASCII-safe temp directory available for native compile");
+    }
+
+    private static void cleanupStage(Path stageDir) {
+        if (stageDir == null) return;
+        try {
+            Files.deleteIfExists(stageDir.resolve("source.c"));
+            Files.deleteIfExists(stageDir.resolve("kbox_native.dll"));
+            Files.deleteIfExists(stageDir.resolve("libkbox_native.so"));
+            Files.deleteIfExists(stageDir.resolve("libkbox_native.dylib"));
+            Files.deleteIfExists(stageDir.resolve("kbox_vmp.dll"));
+            Files.deleteIfExists(stageDir.resolve("libkbox_vmp.so"));
+            Files.deleteIfExists(stageDir.resolve("libkbox_vmp.dylib"));
+            Files.deleteIfExists(stageDir);
+        } catch (Exception ignored) {}
+    }
+
+
+
+    /** Recursively deletes an ASCII stage directory (sources + objects + library). */
+    private static void cleanupStageDir(Path dir) {
+        if (dir == null) return;
+        try {
+            if (Files.isDirectory(dir)) {
+                try (java.util.stream.Stream<Path> s = Files.list(dir)) {
+                    for (Path p : s.collect(java.util.stream.Collectors.toList())) {
+                        Files.deleteIfExists(p);
+                    }
+                }
+            }
+            Files.deleteIfExists(dir);
+        } catch (Exception ignored) {}
     }
 
     /** Selects a compiler: user config > env > auto-discover. */
@@ -316,7 +409,7 @@ public final class NativeCompiler {
      */
     public static String assembleInterpSource(List<JniBytecodeInterp.InterpFn> fns,
                                               java.util.Map<String, java.util.Map<String, Integer>> classMethodCounts) {
-        return assembleInterpSource(fns, classMethodCounts, 0L);
+        return assembleInterpSource(fns, classMethodCounts, 0L, 3);
     }
 
     /**
@@ -331,8 +424,15 @@ public final class NativeCompiler {
     public static String assembleInterpSource(List<JniBytecodeInterp.InterpFn> fns,
                                               java.util.Map<String, java.util.Map<String, Integer>> classMethodCounts,
                                               long otpSeed) {
+        return assembleInterpSource(fns, classMethodCounts, otpSeed, 3);
+    }
+
+    public static String assembleInterpSource(List<JniBytecodeInterp.InterpFn> fns,
+                                              java.util.Map<String, java.util.Map<String, Integer>> classMethodCounts,
+                                              long otpSeed, int isa) {
+        requireInterpIsa(isa);
         StringBuilder sb = new StringBuilder();
-        appendInterpHeader(sb);
+        appendInterpHeader(sb, isa);
         for (JniBytecodeInterp.InterpFn fn : fns) {
             sb.append(fn.cBody).append("\n");
         }
@@ -441,8 +541,9 @@ public final class NativeCompiler {
             // for instance methods). Forwarding NULL crashed instance methods
             // (GetObjectClass(env,NULL) → NULL owner) and broke static-method
             // class resolution in plain-launch / third-party-loader products.
-            StringBuilder cParams = new StringBuilder("JNIEnv* env, jclass cls");
-            StringBuilder callArgs = new StringBuilder("env, cls");
+            String secondParam = fn.isStatic ? "jclass cls" : "jobject cls";
+            StringBuilder cParams = new StringBuilder("JNIEnv* env, ").append(secondParam);
+            StringBuilder callArgs = new StringBuilder("env, ").append(fn.isStatic ? "cls" : "(jobject)cls");
             int argIdx = 0;
             if (fn.javaDesc != null && fn.javaDesc.startsWith("(")) {
                 int endIdx = fn.javaDesc.indexOf(')');
@@ -519,6 +620,18 @@ public final class NativeCompiler {
 
     /** Common include block + interpreter forward-declaration for JNIC C files. */
     private static void appendInterpHeader(StringBuilder sb) {
+        appendInterpHeader(sb, 3);
+    }
+
+    private static void requireInterpIsa(int isa) {
+        if (isa != 3 && isa != 4) {
+            throw new IllegalArgumentException("Unsupported JNIC ISA version " + isa
+                    + " (supported: 3, 4)");
+        }
+    }
+
+    private static void appendInterpHeader(StringBuilder sb, int isa) {
+        requireInterpIsa(isa);
         sb.append("/* KBox-JNIC interpreter-based stubs. Do not edit. */\n");
         sb.append("#include <jni.h>\n");
         sb.append("#include <stdint.h>\n");
@@ -530,10 +643,18 @@ public final class NativeCompiler {
         sb.append("#include <math.h>\n");
         // NAT-09: generated stubs spin with sched_yield() while another thread
         // runs the one-time CP initialization (POSIX only; Windows uses Sleep).
-        sb.append("#if !defined(_WIN32)\n#include <sched.h>\n#endif\n\n");
-        // Forward-declare the v3 interpreter (encrypted bytecode + execution erasure).
-        sb.append("typedef union { jint i; jlong l; jfloat f; jdouble d; } kbox_value_t;\n");
-        sb.append("kbox_value_t kbox_jvm_interp_v3(JNIEnv*, jobject, const unsigned char*, int, void**, int, int, uint8_t*);\n\n");
+        sb.append("#if !defined(_WIN32)\n#include <sched.h>\n#else\n#include <windows.h>\n#include <intrin.h>\n#endif\n");
+        sb.append("#ifdef _MSC_VER\n#define KBOX_ALIGNED(x) __declspec(align(x))\n#else\n#define KBOX_ALIGNED(x) __attribute__((aligned(x)))\n#endif\n\n");
+        // Forward-declare the selected JNIC interpreter ABI.
+        sb.append("typedef union KBOX_ALIGNED(8) { jint i; jlong j; jlong l; jfloat f; jdouble d; jobject o; void* ptr; } kbox_slot_t;\n");
+        sb.append("typedef kbox_slot_t kbox_value_t;\n");
+        sb.append("typedef struct KBOX_ALIGNED(8) { uint8_t tag; uint8_t raw_slots; uint16_t reserved; kbox_slot_t value; } kbox_arg_t;\n");
+        sb.append("typedef struct KBOX_ALIGNED(8) { uint8_t status; uint8_t tag; uint16_t reserved; kbox_slot_t value; } kbox_v4_result_t;\n");
+        if (isa == 3) {
+            sb.append("kbox_value_t kbox_jvm_interp_v3(JNIEnv*, jobject, const unsigned char*, int, void**, int, int, uint8_t*);\n\n");
+        } else {
+            sb.append("kbox_v4_result_t kbox_jvm_interp_v4(JNIEnv*, jobject, int, const unsigned char*, int, void**, const kbox_arg_t*, int, int, int, uint8_t*);\n\n");
+        }
         // Class resolution that matches JVM semantics (lc/invoke use the
         // declaring class's loader first; a mention of an absent class must not
         // fail a method that never executes that branch). Generated array/
@@ -585,16 +706,24 @@ public final class NativeCompiler {
             List<JniBytecodeInterp.InterpFn> fns,
             java.util.Map<String, java.util.Map<String, Integer>> classMethodCounts,
             int shards) {
-        return assembleInterpSourceSharded(fns, classMethodCounts, shards, 0L);
+        return assembleInterpSourceSharded(fns, classMethodCounts, shards, 0L, 3);
     }
 
     public static java.util.List<String> assembleInterpSourceSharded(
             List<JniBytecodeInterp.InterpFn> fns,
             java.util.Map<String, java.util.Map<String, Integer>> classMethodCounts,
             int shards, long otpSeed) {
+        return assembleInterpSourceSharded(fns, classMethodCounts, shards, otpSeed, 3);
+    }
+
+    public static java.util.List<String> assembleInterpSourceSharded(
+            List<JniBytecodeInterp.InterpFn> fns,
+            java.util.Map<String, java.util.Map<String, Integer>> classMethodCounts,
+            int shards, long otpSeed, int isa) {
+        requireInterpIsa(isa);
         if (shards <= 1) {
             return java.util.Collections.singletonList(
-                    assembleInterpSource(fns, classMethodCounts, otpSeed));
+                    assembleInterpSource(fns, classMethodCounts, otpSeed, isa));
         }
         shards = Math.min(shards, Math.max(1, fns.size()));
         // Deterministic round-robin split (build-reproducible).
@@ -606,7 +735,7 @@ public final class NativeCompiler {
         java.util.List<String> out = new java.util.ArrayList<>();
         // ---- Main file: header + part decls + JNI_OnLoad + registerNatives0. ----
         StringBuilder main = new StringBuilder();
-        appendInterpHeader(main);
+        appendInterpHeader(main, isa);
         main.append("void kbox_register_part0(JNIEnv*, jclass, const char*);\n");
         for (int i = 1; i < shards; i++) {
             main.append("void kbox_register_part").append(i).append("(JNIEnv*, jclass, const char*);\n");
@@ -654,7 +783,7 @@ public final class NativeCompiler {
         // ---- Shard files: header + stubs + part register + JNI-named exports. ----
         for (int i = 0; i < shards; i++) {
             StringBuilder sb = new StringBuilder();
-            appendInterpHeader(sb);
+            appendInterpHeader(sb, isa);
             for (JniBytecodeInterp.InterpFn fn : groups[i]) {
                 sb.append(fn.cBody).append("\n");
             }
@@ -705,8 +834,9 @@ public final class NativeCompiler {
         String shortSym = "Java_" + mangleJni(fn.javaClass) + "_" + mangleJni(fn.javaName);
         String longSym = shortSym + jniSigSuffix(fn.javaDesc);
         String bodySym = overloaded ? longSym : shortSym;
-        StringBuilder cParams = new StringBuilder("JNIEnv* env, jclass cls");
-        StringBuilder callArgs = new StringBuilder("env, NULL");
+        String secondParam = fn.isStatic ? "jclass cls" : "jobject cls";
+        StringBuilder cParams = new StringBuilder("JNIEnv* env, ").append(secondParam);
+        StringBuilder callArgs = new StringBuilder("env, ").append(fn.isStatic ? "cls" : "(jobject)cls");
         int argIdx = 0;
         if (fn.javaDesc != null && fn.javaDesc.startsWith("(")) {
             int endIdx = fn.javaDesc.indexOf(')');
@@ -764,7 +894,7 @@ public final class NativeCompiler {
                                       String cParams, String callArgs, String returnPart, String stubSym) {
         sb.append("JNIEXPORT ").append(retC).append(" JNICALL ").append(sym)
                 .append("(").append(cParams).append(") {\n");
-        sb.append("  (void)cls;\n");
+        sb.append("  (void)env; (void)cls;\n");
         if ("V".equals(returnPart)) {
             sb.append("  ").append(stubSym).append("(").append(callArgs).append(");\n");
             sb.append("  return;\n");
@@ -779,7 +909,7 @@ public final class NativeCompiler {
                                        String cParams, String callArgs, String target, String returnPart) {
         sb.append("JNIEXPORT ").append(retC).append(" JNICALL ").append(sym)
                 .append("(").append(cParams).append(") {\n");
-        sb.append("  (void)cls;\n");
+        sb.append("  (void)env; (void)cls;\n");
         if ("V".equals(returnPart)) {
             sb.append("  ").append(target).append("(").append(callArgs).append(");\n");
             sb.append("  return;\n");
@@ -912,20 +1042,24 @@ public final class NativeCompiler {
      * stubs. If v3 is ever absent we fail cleanly rather than emit a broken build.
      */
     public static Path writeInterpreterSource(Path dir) throws IOException {
+        return writeInterpreterSource(dir, 3);
+    }
+
+    public static Path writeInterpreterSource(Path dir, int isa) throws IOException {
+        requireInterpIsa(isa);
         Files.createDirectories(dir);
         Path p = dir.resolve("kbox_jnic_interp.c");
-        java.io.InputStream is = NativeCompiler.class.getClassLoader()
-                .getResourceAsStream("kbox_jnic_interp_v3.c");
+        String resource = isa == 3 ? "kbox_jnic_interp_v3.c" : "kbox_jnic_interp_v4.c";
+        java.io.InputStream is = NativeCompiler.class.getClassLoader().getResourceAsStream(resource);
         if (is == null) {
-            KBoxLog.warn(TAG, "No interpreter source found in resources");
-            return null;
+            throw new IOException("Missing JNIC ISA-" + isa + " interpreter resource: " + resource);
         }
         byte[] data = readAll(is);
         is.close();
         String src = com.kbox.core.nativeshell.NativeShellGuard.guardSource(
                 new String(data, StandardCharsets.UTF_8));
         Files.write(p, src.getBytes(StandardCharsets.UTF_8));
-        KBoxLog.info(TAG, "Wrote interpreter: " + p);
+        KBoxLog.info(TAG, "Wrote ISA-" + isa + " interpreter: " + p);
         return p;
     }
 
@@ -1002,72 +1136,101 @@ public final class NativeCompiler {
      * Compiles multiple C source files into a single shared library.
      */
     public Result compileMulti(List<Path> sources, Path outputDir, String libName) {
-        List<String> cmd = new ArrayList<>();
         String cc = pickCompiler();
         if (cc == null) {
             return new Result(false, null, "No C compiler found.");
         }
+        // NAT-16: stage into an ASCII-only temp dir when any input/output path
+        // contains non-ASCII characters (GCC on Windows mangles CJK argv).
         Path libOut = outputDir.resolve(libFileName(libName));
-        cmd.add(cc);
-        cmd.add("-shared");
-        cmd.add("-fPIC");
-        cmd.add("-fvisibility=hidden"); // hide non-JNIEXPORT symbols
-        cmd.add("-s");                 // strip .symtab: no static identifier names
-        cmd.add("-O1");                // -O1 vs -O2: ~2-3x faster gcc, ~same throughput
-        for (String f : GCC_HARDEN_CFLAGS) cmd.add(f);   // NAT-11: keep parity with compileWith
-        cmd.add("-I"); cmd.add(normalizeJdkInclude());
-        String plat = platformInclude();
-        if (plat != null) {
-            Path p = Paths.get(normalizeJdkInclude()).resolve(plat);
-            cmd.add("-I"); cmd.add(p.toString());
-        }
-        // MSVC path
-        if (isMsvc(cc)) {
-            cmd.clear();
-            cmd.add(cc);
-            cmd.add("/LD"); cmd.add("/O1");
-            for (String f : MSVC_HARDEN_FLAGS) cmd.add(f);   // NAT-11: stack cookie + CFG
-            cmd.add("/I"); cmd.add(normalizeJdkInclude());
-            if (plat != null) { String p = normalizeJdkInclude() + "\\" + plat; cmd.add("/I"); cmd.add(p); }
-            for (Path s : sources) cmd.add(s.toString());
-            cmd.add("/Fe:" + libOut.toString());
-            // Strip symbols: /LINK /RELEASE removes debug info, /OPT:REF eliminates
-            // unreferenced functions, /OPT:ICF folds identical functions.
-            cmd.add("/link");
-            cmd.add("/RELEASE");
-            cmd.add("/OPT:REF");
-            cmd.add("/OPT:ICF");
-        } else {
-            if (!isWindows()) {
-                for (String f : GCC_HARDEN_LDFLAGS) cmd.add(f);   // NAT-11: RELRO
-            }
-            cmd.add("-o"); cmd.add(libOut.toString());
-            for (Path s : sources) cmd.add(s.toString());
-        }
-        KBoxLog.info(TAG, "Compiling native lib (multi-file): " + String.join(" ", cmd));
+        boolean stage = false;
+        for (Path s : sources) { if (needsAsciiStage(s, outputDir)) { stage = true; break; } }
+        Path stageDir = null;
+        List<Path> stageSources = new ArrayList<>();
+        Path stageLib = libOut;
         try {
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.redirectErrorStream(true);
-            enrichPath(pb, cc);
-            Process p = pb.start();
-            // Consume output in background thread to avoid pipe deadlock.
-            java.io.ByteArrayOutputStream outBuf = new java.io.ByteArrayOutputStream();
-            Thread drainer = new Thread(() -> {
-                try {
-                    drain(p.getInputStream(), outBuf);
-                } catch (IOException ignored) {}
-            });
-            drainer.start();
-            int code = p.waitFor();
-            drainer.join(5000);
-            String out = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
-            if (code == 0 && Files.exists(libOut)) {
-                KBoxLog.info(TAG, "Native lib built: " + libOut);
-                return new Result(true, libOut, out);
+            if (stage) {
+                stageDir = createAsciiStageDir();
+                for (int i = 0; i < sources.size(); i++) {
+                    Path dst = stageDir.resolve("s" + i + ".c");
+                    Files.copy(sources.get(i), dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    stageSources.add(dst);
+                }
+                stageLib = stageDir.resolve(libFileName(libName));
+            } else {
+                stageSources.addAll(sources);
             }
-            return new Result(false, null, out);
-        } catch (IOException | InterruptedException e) {
-            return new Result(false, null, "Multi-compile failed: " + e);
+        } catch (IOException e) {
+            return new Result(false, null, "Compile staging failed: " + e);
+        }
+        try {
+            List<String> cmd = new ArrayList<>();
+            cmd.add(cc);
+            cmd.add("-shared");
+            cmd.add("-fPIC");
+            cmd.add("-fvisibility=hidden"); // hide non-JNIEXPORT symbols
+            cmd.add("-s");                 // strip .symtab: no static identifier names
+            cmd.add("-O1");                // -O1 vs -O2: ~2-3x faster gcc, ~same throughput
+            for (String f : GCC_HARDEN_CFLAGS) cmd.add(f);   // NAT-11: keep parity with compileWith
+            cmd.add("-I"); cmd.add(normalizeJdkInclude());
+            String plat = platformInclude();
+            if (plat != null) {
+                Path p = Paths.get(normalizeJdkInclude()).resolve(plat);
+                cmd.add("-I"); cmd.add(p.toString());
+            }
+            // MSVC path
+            if (isMsvc(cc)) {
+                cmd.clear();
+                cmd.add(cc);
+                cmd.add("/LD"); cmd.add("/O1");
+                for (String f : MSVC_HARDEN_FLAGS) cmd.add(f);   // NAT-11: stack cookie + CFG
+                cmd.add("/I"); cmd.add(normalizeJdkInclude());
+                if (plat != null) { String p = normalizeJdkInclude() + "\\" + plat; cmd.add("/I"); cmd.add(p); }
+                for (Path s : stageSources) cmd.add(s.toString());
+                cmd.add("/Fe:" + stageLib.toString());
+                // Strip symbols: /LINK /RELEASE removes debug info, /OPT:REF eliminates
+                // unreferenced functions, /OPT:ICF folds identical functions.
+                cmd.add("/link");
+                cmd.add("/RELEASE");
+                cmd.add("/OPT:REF");
+                cmd.add("/OPT:ICF");
+            } else {
+                if (!isWindows()) {
+                    for (String f : GCC_HARDEN_LDFLAGS) cmd.add(f);   // NAT-11: RELRO
+                }
+                cmd.add("-o"); cmd.add(stageLib.toString());
+                for (Path s : stageSources) cmd.add(s.toString());
+            }
+            KBoxLog.info(TAG, "Compiling native lib (multi-file): " + String.join(" ", cmd));
+            try {
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.redirectErrorStream(true);
+                enrichPath(pb, cc);
+                Process p = pb.start();
+                // Consume output in background thread to avoid pipe deadlock.
+                java.io.ByteArrayOutputStream outBuf = new java.io.ByteArrayOutputStream();
+                Thread drainer = new Thread(() -> {
+                    try {
+                        drain(p.getInputStream(), outBuf);
+                    } catch (IOException ignored) {}
+                });
+                drainer.start();
+                int code = p.waitFor();
+                drainer.join(5000);
+                String out = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
+                if (code == 0 && Files.exists(stageLib)) {
+                    if (stage) {
+                        Files.copy(stageLib, libOut, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    KBoxLog.info(TAG, "Native lib built: " + libOut);
+                    return new Result(true, libOut, out);
+                }
+                return new Result(false, null, out);
+            } catch (IOException | InterruptedException e) {
+                return new Result(false, null, "Multi-compile failed: " + e);
+            }
+        } finally {
+            if (stageDir != null) cleanupStageDir(stageDir);
         }
     }
 
@@ -1090,7 +1253,40 @@ public final class NativeCompiler {
         if (isMsvc(cc)) {
             return compileMulti(cFiles, outputDir, libName);
         }
+        // NAT-16: CJK / non-ASCII paths are mangled by GCC's ANSI argv on
+        // Windows. Compile every shard inside an ASCII-only stage dir and copy
+        // the linked library back to outputDir.
         Path libOut = outputDir.resolve(libFileName(libName));
+        boolean stage = false;
+        for (Path c : cFiles) { if (needsAsciiStage(c, outputDir)) { stage = true; break; } }
+        Path stageDir = null;
+        java.util.List<Path> stageFiles = new ArrayList<>();
+        Path stageOut = outputDir;
+        try {
+            if (stage) {
+                stageDir = createAsciiStageDir();
+                stageOut = stageDir;
+                for (int i = 0; i < cFiles.size(); i++) {
+                    Path dst = stageDir.resolve("p" + i + ".c");
+                    Files.copy(cFiles.get(i), dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    stageFiles.add(dst);
+                }
+            } else {
+                stageFiles.addAll(cFiles);
+            }
+        } catch (IOException e) {
+            return new Result(false, null, "Compile staging failed: " + e);
+        }
+        try {
+            return compileShardedIn(stageFiles, stageOut, libName, cc, libOut, stage, stageDir);
+        } finally {
+            if (stageDir != null) cleanupStageDir(stageDir);
+        }
+    }
+
+    /** Inner sharded compile that actually runs gcc; paths are already ASCII-safe. */
+    private Result compileShardedIn(List<Path> cFiles, Path workDir, String libName,
+                                    String cc, Path finalLibOut, boolean stage, Path stageDir) {
         List<String> base = new ArrayList<>();
         base.add(cc);
         base.add("-O1");
@@ -1103,6 +1299,7 @@ public final class NativeCompiler {
             Path p = Paths.get(normalizeJdkInclude()).resolve(plat);
             base.add("-I"); base.add(p.toString());
         }
+        Path libOut = workDir.resolve(libFileName(libName));
         int cores = Runtime.getRuntime().availableProcessors();
         int workers = Math.max(1, Math.min(cores, cFiles.size()));
         java.util.concurrent.ExecutorService pool =
@@ -1115,7 +1312,7 @@ public final class NativeCompiler {
             for (final Path c : cFiles) {
                 futures.add(pool.submit(() -> {
                     if (firstErr.get() != null) return;
-                    Path obj = outputDir.resolve(c.getFileName() + ".o");
+                    Path obj = workDir.resolve(c.getFileName() + ".o");
                     List<String> cmd = new ArrayList<>(base);
                     cmd.add("-c");
                     cmd.add(c.toString());
@@ -1188,8 +1385,11 @@ public final class NativeCompiler {
             drainer.join(5000);
             String out = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
             if (code == 0 && Files.exists(libOut)) {
-                KBoxLog.info(TAG, "Native lib built (sharded): " + libOut);
-                return new Result(true, libOut, out);
+                if (stage && !libOut.equals(finalLibOut)) {
+                    Files.copy(libOut, finalLibOut, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                KBoxLog.info(TAG, "Native lib built (sharded): " + finalLibOut);
+                return new Result(true, finalLibOut, out);
             }
             return new Result(false, null, out);
         } catch (IOException | InterruptedException e) {

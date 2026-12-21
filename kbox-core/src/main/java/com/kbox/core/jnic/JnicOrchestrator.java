@@ -78,16 +78,34 @@ public final class JnicOrchestrator {
         public final byte[] packedBlob;
         public final boolean enabled;
         public final Map<String, String> failed; // method key -> reason
+        /** How many configured methods were actually translated and marked native. */
+        public final int translatedCount;
+        /** How many method keys the configuration asked for. */
+        public final int configuredCount;
+        /** JNIC interpreter ISA selected for this run (3 or 4). */
+        public final int isa;
         public Result(Path lib, byte[] blob, boolean enabled, Map<String, String> failed) {
+            this(lib, blob, enabled, failed, 0, 0, 3);
+        }
+        public Result(Path lib, byte[] blob, boolean enabled, Map<String, String> failed,
+                      int translatedCount, int configuredCount) {
+            this(lib, blob, enabled, failed, translatedCount, configuredCount, 3);
+        }
+        public Result(Path lib, byte[] blob, boolean enabled, Map<String, String> failed,
+                      int translatedCount, int configuredCount, int isa) {
             this.libraryPath = lib; this.packedBlob = blob;
             this.enabled = enabled; this.failed = failed;
+            this.translatedCount = translatedCount;
+            this.configuredCount = configuredCount;
+            this.isa = isa;
         }
     }
 
     public Result run(Path workDir) throws IOException {
         otpNativeSeed = 0L;
+        int isa = cfg.getJnicIsa();
         if (!cfg.isEnableJnic()) {
-            return new Result(null, null, false, new HashMap<>());
+            return new Result(null, null, false, new HashMap<>(), 0, 0, isa);
         }
         Map<String, String> failures = new HashMap<>();
         List<JniBytecodeInterp.InterpFn> fns = new ArrayList<>();
@@ -113,7 +131,12 @@ public final class JnicOrchestrator {
 
         KBoxLog.info(TAG, "Native methods to find: " + cfg.getNativeMethods().size()
                 + " keys: " + new ArrayList<>(cfg.getNativeMethods()));
+        // NextGen20261220: report coverage per run instead of only listing failures.
+        final int configuredJnic = cfg.getNativeMethods().size();
+        int translatedJnic = 0;
         int index = 0;
+        Set<String> matchedKeys = new HashSet<>();
+        int matchedCount = 0;
         for (Map.Entry<String, ClassNode> e : graph.getClasses().entrySet()) {
             ClassNode cn = e.getValue();
             // Body-sinking eligibility: use shouldProtectClass (NOT shouldTransformClass)
@@ -134,11 +157,31 @@ public final class JnicOrchestrator {
             for (MethodNode mn : cn.methods) {
                 String key = ProtectionConfig.memberKey(cn.name, mn.name, mn.desc);
                 boolean isNative = cfg.getNativeMethods().contains(key);
-                if ((mn.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+                if ((mn.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
+                    if (isNative) {
+                        matchedKeys.add(key);
+                        matchedCount++;
+                        failures.put(key, "method is already abstract/native");
+                    }
+                    continue;
+                }
                 if (isNative) {
+                    matchedKeys.add(key);
+                    matchedCount++;
                     KBoxLog.debug(TAG, "  MATCH: " + key + " -> " + cn.name + "." + mn.name + mn.desc);
                 }
                 if (!isNative) continue;
+                if ("<init>".equals(mn.name) || "<clinit>".equals(mn.name)) {
+                    failures.put(key, "constructors/class initializers are not JNIC-eligible");
+                    KBoxLog.warn(TAG, "JNIC skip " + key + ": constructor/class initializer");
+                    continue;
+                }
+                int argCount = org.objectweb.asm.Type.getArgumentTypes(mn.desc).length;
+                if (argCount > 32) {
+                    failures.put(key, "argument count exceeds 32: " + argCount);
+                    KBoxLog.warn(TAG, "JNIC skip " + key + ": argument count " + argCount + " > 32");
+                    continue;
+                }
                 // Check for unsupported bytecode instructions in the JNIC interpreter.
                 String unsupported = checkUnsupportedInsns(mn);
                 if (unsupported != null) {
@@ -159,8 +202,9 @@ public final class JnicOrchestrator {
                 try {
                     // Use the interpreter-based translator: packages raw bytecode
                     // + CP refs, calls kbox_jvm_interp() in the native library.
-                    JniBytecodeInterp.InterpFn fn = JniBytecodeInterp.translate(cn.name, mn, index++);
+                    JniBytecodeInterp.InterpFn fn = JniBytecodeInterp.translate(cn.name, mn, index++, isa);
                     fns.add(fn);
+                    translatedJnic++;
                     toMark.put(fn.symbol, mn);
                     nativeClasses.add(cn);
                     KBoxLog.info(TAG, "Interp-translated " + key + " -> " + fn.symbol
@@ -172,9 +216,16 @@ public final class JnicOrchestrator {
                 }
             }
         }
+        // Unmatched configured keys must be reported; silently counting them as
+        // translated was a coverage-report correctness bug.
+        for (String wanted : cfg.getNativeMethods()) {
+            if (!matchedKeys.contains(wanted)) {
+                failures.putIfAbsent(wanted, "configured method not found in protected class graph");
+            }
+        }
         if (fns.isEmpty()) {
             KBoxLog.warn(TAG, "No methods eligible for JNIC; skipping native lib");
-            return new Result(null, null, true, failures);
+            return new Result(null, null, true, failures, 0, configuredJnic, isa);
         }
 
         // Compile: generate sharded stub sources + interpreter source, compile
@@ -185,7 +236,7 @@ public final class JnicOrchestrator {
         Files.createDirectories(cDir);
 
         // Write interpreter source.
-        Path interpSrc = NativeCompiler.writeInterpreterSource(cDir);
+        Path interpSrc = NativeCompiler.writeInterpreterSource(cDir, isa);
 
         // Write sharded stub sources. The main file (index 0) carries
         // JNI_OnLoad + registerNatives0; each shard carries a part of the
@@ -201,7 +252,7 @@ public final class JnicOrchestrator {
             otpSeed = s == 0L ? 0x5DEECE66D1D3CL : s;
         }
         java.util.List<String> shardSources =
-                NativeCompiler.assembleInterpSourceSharded(fns, classMethodCounts, shardCount, otpSeed);
+                NativeCompiler.assembleInterpSourceSharded(fns, classMethodCounts, shardCount, otpSeed, isa);
         List<Path> srcFiles = new ArrayList<>();
         for (int i = 0; i < shardSources.size(); i++) {
             // Native shell hardening: encrypt function-body literals (class names,
@@ -224,7 +275,11 @@ public final class JnicOrchestrator {
                 throw new RuntimeException("JNIC compile failed: " + cres.log);
             }
             KBoxLog.warn(TAG, "Native compile failed; all JNIC methods left as Java");
-            return new Result(null, null, true, failures);
+            for (JniBytecodeInterp.InterpFn fn : fns) {
+                failures.putIfAbsent(ProtectionConfig.memberKey(fn.javaClass, fn.javaName, fn.javaDesc),
+                        "native compilation failed; method left as Java");
+            }
+            return new Result(null, null, true, failures, 0, configuredJnic, isa);
         }
 
         // Pack the native lib. shieldNativeOutput 开启时先做 kboXShield PE 加壳
@@ -239,8 +294,11 @@ public final class JnicOrchestrator {
             KBoxLog.info(TAG, "Native lib packed: " + blob.length + " bytes (blob)"
                     + (packed.shielded ? " [inner PE shell + VM]" : ""));
         } catch (Exception ex) {
-            KBoxLog.warn(TAG, "Native packing failed: " + ex.getMessage()
-                    + " — falling back to raw lib copy");
+            if (cfg.isFailOnNativeError()) {
+                throw new IOException("JNIC native packing failed: " + ex.getMessage(), ex);
+            }
+            KBoxLog.error(TAG, "Native packing failed: " + ex.getMessage()
+                    + " — all JNIC methods stay as Java (no partial native marking)");
         }
         // K-OTP can only work when the native image that carries the seed is
         // actually shipped in the jar.
@@ -248,8 +306,15 @@ public final class JnicOrchestrator {
         if (otpSeed != 0L && blob == null) {
             KBoxLog.warn(TAG, "K-OTP disabled: native blob was not produced");
         }
+        if (blob == null) {
+            for (JniBytecodeInterp.InterpFn fn : fns) {
+                failures.putIfAbsent(ProtectionConfig.memberKey(fn.javaClass, fn.javaName, fn.javaDesc),
+                        "native packing failed; method left as Java");
+            }
+            return new Result(cres.library, null, true, failures, 0, configuredJnic, isa);
+        }
 
-        // Mark methods native.
+        // Mark methods native only after a loadable packed blob exists.
         for (JniBytecodeInterp.InterpFn fn : fns) {
             MethodNode mn = toMark.get(fn.symbol);
             mn.access |= Opcodes.ACC_NATIVE;
@@ -265,7 +330,35 @@ public final class JnicOrchestrator {
         for (ClassNode nc : nativeClasses) {
             injectNativeLoader(nc);
         }
-        return new Result(cres.library, blob, true, failures);
+        return new Result(cres.library, blob, true, failures, translatedJnic, configuredJnic, isa);
+    }
+
+    /**
+     * NextGen20261220: plain-text coverage report for one JNIC run. Kept public and
+     * side-effect free (returns the text) so the pipeline writes exactly what the
+     * unit test asserts. The pipeline wrapper only adds I/O.
+     */
+    public static String coverageReport(Result result) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("KBox JNIC coverage report\n");
+        sb.append("=========================\n");
+        sb.append("isa                : v").append(result.isa).append('\n');
+        sb.append("configured         : ").append(result.configuredCount).append('\n');
+        sb.append("translated         : ").append(result.translatedCount).append('\n');
+        sb.append("failed             : ").append(result.failed.size()).append('\n');
+        sb.append("native blob        : ")
+                .append(result.packedBlob == null ? "none" : result.packedBlob.length + " bytes")
+                .append('\n');
+        int pct = result.configuredCount == 0 ? 0
+                : (100 * result.translatedCount / result.configuredCount);
+        sb.append("coverage           : ").append(result.translatedCount).append('/')
+                .append(result.configuredCount).append(" (").append(pct).append("%)\n");
+        sb.append('\n');
+        sb.append("failures:\n");
+        for (java.util.Map.Entry<String, String> e : result.failed.entrySet()) {
+            sb.append("  - ").append(e.getKey()).append(" -> ").append(e.getValue()).append('\n');
+        }
+        return sb.toString();
     }
 
     /** Adds {@code NativeLoader.load()} at the start of <clinit>. */
@@ -339,6 +432,12 @@ public final class JnicOrchestrator {
      */
     @SuppressWarnings("unchecked")
     static String checkUnsupportedInsns(MethodNode mn) {
+        if ("<init>".equals(mn.name) || "<clinit>".equals(mn.name)) {
+            return "constructor/class initializer";
+        }
+        if (org.objectweb.asm.Type.getArgumentTypes(mn.desc).length > 32) {
+            return "argument count > 32";
+        }
         for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
             int op = insn.getOpcode();
             if (op < 0) continue; // labels / frames / line numbers

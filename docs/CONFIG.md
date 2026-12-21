@@ -1,6 +1,6 @@
 # KBox Obfuscator NextGen Configuration
 
-This is a concise reference for common options in release `NextGen20261115` (Maven version `3.0.6`). The parser uses plain `key = value` lines; `#` and `;` start comments. CLI, GUI, and Maven plugin use the same `ProtectionConfig` model. The complete accepted-key mapping lives in [ConfigLoader.java](../kbox-core/src/main/java/com/kbox/core/config/ConfigLoader.java), and defaults and validation live in [ProtectionConfig.java](../kbox-core/src/main/java/com/kbox/core/config/ProtectionConfig.java).
+This is a concise reference for common options in release `NextGen20261220` (Maven version `NextGen20261220`). The parser uses plain `key = value` lines; `#` and `;` start comments. CLI, GUI, and Maven plugin use the same `ProtectionConfig` model. The complete accepted-key mapping lives in [ConfigLoader.java](../kbox-core/src/main/java/com/kbox/core/config/ConfigLoader.java), and defaults and validation live in [ProtectionConfig.java](../kbox-core/src/main/java/com/kbox/core/config/ProtectionConfig.java).
 
 ## Common defaults
 

@@ -7,7 +7,7 @@
     <parent>
         <groupId>com.kbox</groupId>
         <artifactId>kbox-obfuscator</artifactId>
-        <version>3.0.6</version>
+        <version>NextGen20261220</version>
     </parent>
 
     <artifactId>kbox-core</artifactId>
@@ -29,6 +29,10 @@
         <dependency>
             <groupId>org.ow2.asm</groupId>
             <artifactId>asm-util</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm-analysis</artifactId>
         </dependency>
         <!-- Proper Kotlin @Metadata parsing/rewriting so identifiers can still be
              renamed without breaking Kotlin reflection / data-class deserialization. -->

@@ -72,13 +72,42 @@ public final class JniBytecodeInterp {
         public final String javaDesc;
         public final String cBody;    // stub + bytecode + CP-arrays
         public final String[] argTypes;
-        public final int bcLen;       // bytecode length (for the stub call)
+        public final int bcLen;       // raw bytecode length
+        public final int containerLen;
+        public final int isa;
+        /** True when the Java method is static; required by the typed ISA-4 ABI. */
+        public final boolean isStatic;
+        /** Java argument count after the receiver (0..32). */
+        public final int argCount;
 
+        /** Legacy ISA-3 constructor. */
         public InterpFn(String symbol, String javaClass, String javaName,
                         String javaDesc, String cBody, String[] argTypes, int bcLen) {
+            this(symbol, javaClass, javaName, javaDesc, cBody, argTypes, bcLen, bcLen, 3, false,
+                    Math.max(0, argTypes.length - 2));
+        }
+
+        public InterpFn(String symbol, String javaClass, String javaName,
+                        String javaDesc, String cBody, String[] argTypes,
+                        int bcLen, int containerLen, int isa) {
+            this(symbol, javaClass, javaName, javaDesc, cBody, argTypes,
+                    bcLen, containerLen, isa, false, Math.max(0, argTypes.length - 2));
+        }
+
+        public InterpFn(String symbol, String javaClass, String javaName,
+                        String javaDesc, String cBody, String[] argTypes,
+                        int bcLen, int containerLen, int isa, boolean isStatic) {
+            this(symbol, javaClass, javaName, javaDesc, cBody, argTypes,
+                    bcLen, containerLen, isa, isStatic, Math.max(0, argTypes.length - 2));
+        }
+
+        public InterpFn(String symbol, String javaClass, String javaName,
+                        String javaDesc, String cBody, String[] argTypes,
+                        int bcLen, int containerLen, int isa, boolean isStatic, int argCount) {
             this.symbol = symbol; this.javaClass = javaClass; this.javaName = javaName;
             this.javaDesc = javaDesc; this.cBody = cBody; this.argTypes = argTypes;
-            this.bcLen = bcLen;
+            this.bcLen = bcLen; this.containerLen = containerLen; this.isa = isa;
+            this.isStatic = isStatic; this.argCount = argCount;
         }
     }
 
@@ -188,6 +217,42 @@ public final class JniBytecodeInterp {
         return new String[]{args.toString(), String.valueOf(ret)};
     }
 
+
+    /** JVM argument types encoded as one ASCII character each; objects/arrays collapse to L. */
+    private static String argTypeCodes(String desc) {
+        StringBuilder sb = new StringBuilder();
+        Type[] types = Type.getArgumentTypes(desc);
+        for (Type t : types) {
+            switch (t.getSort()) {
+                case Type.BOOLEAN: sb.append('Z'); break;
+                case Type.BYTE: sb.append('B'); break;
+                case Type.CHAR: sb.append('C'); break;
+                case Type.SHORT: sb.append('S'); break;
+                case Type.INT: sb.append('I'); break;
+                case Type.LONG: sb.append('J'); break;
+                case Type.FLOAT: sb.append('F'); break;
+                case Type.DOUBLE: sb.append('D'); break;
+                default: sb.append('L'); break;
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Single-character typed-argument tag used by the ISA-4 ABI. */
+    private static String typeTag(Type t) {
+        switch (t.getSort()) {
+            case Type.BOOLEAN: return "Z";
+            case Type.BYTE: return "B";
+            case Type.CHAR: return "C";
+            case Type.SHORT: return "S";
+            case Type.INT: return "I";
+            case Type.LONG: return "J";
+            case Type.FLOAT: return "F";
+            case Type.DOUBLE: return "D";
+            default: return "L";
+        }
+    }
+
     /**
      * Replicates the C-side {@code kbox_key_byte} non-linear mixer for
      * bytecode XOR encryption at build time.
@@ -200,10 +265,30 @@ public final class JniBytecodeInterp {
     }
 
     public static InterpFn translate(String className, MethodNode mn, int index) {
+        return translate(className, mn, index, 3);
+    }
+
+    public static InterpFn translate(String className, MethodNode mn, int index, int isa) {
+        if (isa != 3 && isa != 4) {
+            throw new IllegalArgumentException("Unsupported JNIC ISA version " + isa
+                    + " (supported: 3, 4)");
+        }
         // Random symbol prefix to prevent IDA symbol-table enumeration.
         String symPrefix = Long.toHexString(RNG.nextLong() & 0x7FFFFFFFFFFFFFFFL);
         String symbol = "_jf" + symPrefix + "_" + index;
+        if ("<init>".equals(mn.name) || "<clinit>".equals(mn.name)) {
+            throw new IllegalArgumentException("JNIC does not translate constructors/class initializers: "
+                    + mn.name + mn.desc);
+        }
         Type[] argTypes = Type.getArgumentTypes(mn.desc);
+        if (isa == 4 && argTypes.length > 32) {
+            throw new IllegalArgumentException("JNIC ISA-4 argument count exceeds 32: "
+                    + argTypes.length + " in " + mn.name + mn.desc);
+        }
+        if (isa == 4 && (mn.maxLocals > 256 || mn.maxStack > 256)) {
+            throw new IllegalArgumentException("JNIC ISA-4 frame exceeds 256 slots: maxLocals="
+                    + mn.maxLocals + " maxStack=" + mn.maxStack);
+        }
         Type retType = Type.getReturnType(mn.desc);
         String cRet = JniCTranslator.cType(retType);
         String[] cArgs = new String[argTypes.length + 2];
@@ -222,29 +307,46 @@ public final class JniBytecodeInterp {
 
         // 2. Serialise bytecode using sequential indices.
         Map<LabelNode, Integer> labelOffsets = computeLabelOffsets(mn);
-        byte[] raw = serializeBytecode(mn, idxMap, labelOffsets);
+        byte[] raw = serializeBytecode(mn, idxMap, labelOffsets, isa);
         if (Boolean.getBoolean("kbox.jnic.dumpserial")) {
             StringBuilder hx = new StringBuilder("SERIAL " + className + " " + mn.name + mn.desc + ": ");
             for (byte b : raw) hx.append(String.format("%02x ", b & 0xff));
             System.err.println(hx);
         }
 
-        // 2b. Generate key seed and XOR-encrypt the bytecode.
-        // key_seed is a 32-bit non-zero value; 0 means plain mode.
+        // 2b. Protect the serialized bytecode according to the selected ISA.
+        // ISA 3 keeps the legacy XOR stream and embedded key. ISA 4 emits a
+        // self-describing block container (KJV4) with per-block CRC32.
         int keySeed = 0;
-        while (keySeed == 0) {
-            keySeed = RNG.nextInt() & 0x7FFFFFFF; // ensure non-zero positive
+        String bcArray;
+        String keySeedVar;
+        int containerLen;
+        if (isa == 3) {
+            while (keySeed == 0) {
+                keySeed = RNG.nextInt() & 0x7FFFFFFF; // ensure non-zero positive
+            }
+            byte[] encryptedBC = new byte[raw.length];
+            for (int i = 0; i < raw.length; i++) {
+                encryptedBC[i] = (byte)((raw[i] & 0xFF) ^ keyByteC(keySeed, i));
+            }
+            bcArray = byteArrayLiteral(symbol + "_bc", encryptedBC);
+            keySeedVar = "static const uint32_t " + symbol + "_key = " + keySeed + "U;\n";
+            containerLen = raw.length;
+        } else {
+            int salt = RNG.nextInt();
+            JnicV4Container.Encoded encoded = JnicV4Container.encode(raw, salt);
+            bcArray = byteArrayLiteral(symbol + "_bc", encoded.container);
+            keySeedVar = "/* ISA-4 uses the sealed KJV4 container; no side key variable. */\n";
+            containerLen = encoded.length();
         }
-        byte[] encryptedBC = new byte[raw.length];
-        for (int i = 0; i < raw.length; i++) {
-            encryptedBC[i] = (byte)((raw[i] & 0xFF) ^ keyByteC(keySeed, i));
-        }
-        String bcArray = byteArrayLiteral(symbol + "_bc", encryptedBC);
-        // Emit key seed as a static variable.
-        String keySeedVar = "static const uint32_t " + symbol + "_key = " + keySeed + "U;\n";
 
         // 3. Build CP arrays (already sequential from extractCP).
         StringBuilder cpDecls = new StringBuilder();
+        // Self-contained method metadata used by diagnostic/verification tooling.
+        cpDecls.append("/* KBOX_META isa=").append(isa).append(" bcLen=").append(raw.length)
+                .append(" containerLen=").append(containerLen).append(" maxLocals=").append(mn.maxLocals)
+                .append(" maxStack=").append(mn.maxStack).append(" static=").append((mn.access & Opcodes.ACC_STATIC) != 0 ? 1 : 0)
+                .append(" args=").append(argTypeCodes(mn.desc)).append(" */\n");
         List<Integer> clsKeys = seqList(rcp.classes.size());
         List<Integer> fldKeys = seqList(rcp.fields.size());
         List<Integer> midKeys = seqList(rcp.methods.size());
@@ -307,6 +409,16 @@ public final class JniBytecodeInterp {
             for (char rt : midRetTypes) cpDecls.append("'").append(rt).append("', ");
             cpDecls.append("};\n");
         }
+        // ISA-4 typed call-site argument descriptors. Each entry is a NUL-terminated
+        // string using JVM argument type codes ('L' covers objects and arrays).
+        if (isa == 4 && !midKeys.isEmpty()) {
+            cpDecls.append("static const char* ").append(symbol).append("_cpmid_argt[] = { ");
+            for (int i : midKeys) {
+                String[] m = rcp.methods.get(i);
+                cpDecls.append("\"").append(escC(argTypeCodes(m[2]))).append("\", ");
+            }
+            cpDecls.append("};\n");
+        }
         // String constants.
         if (!strKeys.isEmpty()) {
             cpDecls.append("static const char* ").append(symbol).append("_cpstr[] = { ");
@@ -345,7 +457,7 @@ public final class JniBytecodeInterp {
         // Exception table: flat 4 x uint32 per handler
         // {start_pc, end_pc, handler_pc, catch_type}; catch_type is a sequential
         // cp_cls index or KBOX_CATCH_ALL (0xFFFFFFFFu) for a catch-all block.
-        int[] extab = serializeExTable(mn, idxMap, labelOffsets);
+        int[] extab = serializeExTable(mn, idxMap, labelOffsets, isa);
         if (extab.length > 0) {
             cpDecls.append("static const uint32_t ").append(symbol).append("_extab[] = { ");
             for (int v : extab)
@@ -383,100 +495,99 @@ public final class JniBytecodeInterp {
         if (nm > 0) body.append("  static jmethodID _cpmidR[").append(nm).append("];\n");
         if (nm > 0) body.append("  static jclass _cpmidCls[").append(nm).append("];\n");
 
-        // Allocate mutable copy of encrypted bytecode for in-place erasure.
-        body.append("  uint8_t* _mutBC=(").append(symbol).append("_key")
-                .append(") ? (uint8_t*)malloc(").append(raw.length).append(") : NULL;\n");
-        body.append("  if (_mutBC) memcpy(_mutBC,").append(symbol)
-                .append("_bc,").append(raw.length).append(");\n");
+        // Allocate a mutable copy so the interpreter can erase sensitive state.
+        if (isa == 3) {
+            body.append("  uint8_t* _mutBC=(").append(symbol).append("_key")
+                    .append(") ? (uint8_t*)malloc(").append(raw.length).append(") : NULL;\n");
+            body.append("  if (_mutBC) memcpy(_mutBC,").append(symbol)
+                    .append("_bc,").append(raw.length).append(");\n");
+        } else {
+            body.append("  uint8_t* _mutBC=(uint8_t*)malloc(").append(containerLen).append(");\n");
+            body.append("  if (_mutBC) memcpy(_mutBC,").append(symbol)
+                    .append("_bc,").append(containerLen).append(");\n");
+        }
 
         body.append("  static volatile jint _init=0;\n");
-        // NAT-09: the one-time CP initialization must be atomic. A plain int
-        // flag raced under concurrent first calls: both threads ran the init
-        // block and the loser's NewGlobalRef results leaked over the winner's.
-        // CAS once-guard (GCC __sync builtin / Win32 Interlocked — LONG is
-        // 32-bit on Windows so the jint* cast is size-correct).
-        body.append("  if (_init != 2) {\n")
-            .append("    for (;;) {\n")
-            .append("      jint _prev =\n")
-            .append("#if defined(__GNUC__)\n")
-            .append("        __sync_val_compare_and_swap(&_init, 0, 1);\n")
-            .append("#else\n")
-            .append("        (jint)InterlockedCompareExchange((volatile LONG*)&_init, 1, 0);\n")
+        // State machine: 0=uninitialized, 1=initializing, 2=ready, 3=failed.
+        // Failed initialization is retryable on the next call instead of
+        // permanently hanging in state 1.
+        body.append("  for (;;) {\n")
+            .append("    jint _st=_init;\n")
+            .append("    if (_st==2) break;\n")
+            .append("    jint _prev=(jint)__sync_val_compare_and_swap(&_init,0,1);\n")
+            .append("#if defined(_WIN32) && !defined(__GNUC__)\n")
+            .append("    _prev=(jint)InterlockedCompareExchange((volatile LONG*)&_init,1,0);\n")
             .append("#endif\n")
-            .append("      if (_prev == 0 || _prev == 2) break;\n")
-            .append("      /* another thread is initializing: yield and re-check */\n")
-            .append("#if defined(_WIN32)\n")
-            .append("      Sleep(1);\n")
-            .append("#else\n")
-            .append("      sched_yield();\n")
+            .append("    if (_prev==2) break;\n")
+            .append("    if (_prev==3) { _prev=(jint)__sync_val_compare_and_swap(&_init,3,1);\n")
+            .append("#if defined(_WIN32) && !defined(__GNUC__)\n")
+            .append("      if (_prev==3) _prev=(jint)InterlockedCompareExchange((volatile LONG*)&_init,1,3);\n")
             .append("#endif\n")
             .append("    }\n")
-            .append("  }\n")
-            .append("  if (_init != 2) {\n");
-        // The class that declared this native method: a jclass for static methods,
-        // the receiver for instance methods. Used as the anchor loader when
-        // resolving referenced classes (see kbox_find_class in the interpreter).
+            .append("    if (_prev==0 || _prev==3) {\n");
         boolean isStaticMethod = (mn.access & org.objectweb.asm.Opcodes.ACC_STATIC) != 0;
-        String ownerExpr = mn.name.equals("<init>") ? "(jclass)_cls"
-                : (isStaticMethod ? "(jclass)_recv" : "(jclass)(*env)->GetObjectClass(env,_recv)");
-        body.append("  jclass _owner=").append(ownerExpr).append(";\n");
-        // NOTE: cached jclass/jfieldID/jmethodID are created on the FIRST call and
-        // reused by every subsequent call. FindClass returns a LOCAL reference that
-        // is invalidated when the native method returns, so we must promote every
-        // cached class to a GLOBAL reference (NewGlobalRef) or later calls will
-        // crash (EXCEPTION_ACCESS_VIOLATION) when the interpreter dereferences a
-        // stale jclass. jfieldID/jmethodID are non-reference values and stay valid.
-        body.append("  if (!_init) {\n");
-        // Pre-resolve classes (promoted to global refs).
+        if (isStaticMethod) {
+            body.append("      jclass _owner=(jclass)_recv;\n");
+        } else {
+            body.append("      jclass _owner=(*env)->GetObjectClass(env,_recv);\n");
+        }
+        body.append("      int _init_ok=(_owner!=NULL);\n");
+        body.append("      if (_init_ok) {\n");
         for (int i : clsKeys) {
-            body.append("    { jclass _l=kbox_find_class(env,_owner,\"")
-                    .append(rcp.classes.get(i)).append("\"); _cpclsR[").append(i)
+            body.append("        { jclass _l=kbox_find_class(env,_owner,\"")
+                    .append(escC(rcp.classes.get(i))).append("\"); _cpclsR[").append(i)
                     .append("]=_l?(jclass)(*env)->NewGlobalRef(env,_l):NULL; }\n");
         }
-        // Pre-resolve field IDs. Track each field's OWNER class (global ref) and
-        // whether it is static: static fields MUST be resolved with
-        // GetStaticFieldID and read/written against their own owner class, not the
-        // method's class (cp_cls[0]). Mixing these up made System.out & co fail
-        // (NoSuchFieldError on new JVMs / EXCEPTION_ACCESS_VIOLATION on older ones).
         for (int i : fldKeys) {
             String[] f = rcp.fields.get(i);
             boolean st = "1".equals(f[3]);
-            body.append("    { jclass c=kbox_find_class(env,_owner,\"").append(f[0])
-                    .append("\"); if (c) c=(jclass)(*env)->NewGlobalRef(env,c); _cpfldClsR[").append(i).append("]=c; ")
-                    .append("if (c) { ")
-                    .append(st ? "_cpfldR[" + i + "]=(*env)->GetStaticFieldID(env,c,\"" + f[1] + "\",\"" + f[2] + "\");"
-                                : "_cpfldR[" + i + "]=(*env)->GetFieldID(env,c,\"" + f[1] + "\",\"" + f[2] + "\");")
-                    .append(" if (!_cpfldR[").append(i).append("]) { ")
-                    // NAT-10: diagnostic line leaks the field topology to any
-                    // user of the binary — only emit under a compile-time flag.
-                    .append("#ifdef KBOX_DEBUG\n")
-                    .append("fprintf(stderr,\"[JNIC] FIELDFAIL ")
-                    .append((st ? "STATIC " : "INST  ")).append(f[0]).append("\\t").append(f[1]).append("\\t").append(f[2]).append("\\n\"); ")
-                    .append("#endif\n")
-                    // Keep the pending GetFieldID exception (it propagates on
-                    // return); only if none is pending (NULL id without thrown
-                    // exception — should not happen) throw a proper one, so the
-                    // interpreter never runs on with a NULL fieldID silently.
-                    .append("if (!(*env)->ExceptionCheck(env)) { jclass _nfe=(*env)->FindClass(env,\"java/lang/NoSuchFieldError\"); if (_nfe) (*env)->ThrowNew(env,_nfe,\"")
-                    .append(f[0]).append(".").append(f[1]).append(" ").append(f[2]).append("\"); } } }\n");
-            body.append("    }\n");
+            body.append("        if (_init_ok) { jclass c=kbox_find_class(env,_owner,\"")
+                    .append(escC(f[0])).append("\"); if (c) c=(jclass)(*env)->NewGlobalRef(env,c); _cpfldClsR[")
+                    .append(i).append("]=c; if (c) { ")
+                    .append(st ? "_cpfldR[" + i + "]=(*env)->GetStaticFieldID(env,c,\"" + escC(f[1]) + "\",\"" + escC(f[2]) + "\");"
+                                : "_cpfldR[" + i + "]=(*env)->GetFieldID(env,c,\"" + escC(f[1]) + "\",\"" + escC(f[2]) + "\");")
+                    .append(" if (!_cpfldR[").append(i).append("]) { _init_ok=0; if (!(*env)->ExceptionCheck(env)) { jclass _nfe=(*env)->FindClass(env,\"java/lang/NoSuchFieldError\"); if (_nfe) (*env)->ThrowNew(env,_nfe,\"")
+                    .append(escC(f[0])).append(".").append(escC(f[1])).append(" ").append(escC(f[2])).append("\"); } } } }\n");
         }
-        // Pre-resolve method IDs.
         for (int i : midKeys) {
             String[] m = rcp.methods.get(i);
-            body.append("    { jclass c=kbox_find_class(env,_owner,\"").append(m[0])
-                    .append("\"); if (c) c=(jclass)(*env)->NewGlobalRef(env,c); _cpmidCls[").append(i).append("]=c; ")
-                    .append("if (c) { ");
+            body.append("        if (_init_ok) { jclass c=kbox_find_class(env,_owner,\"")
+                    .append(escC(m[0])).append("\"); if (c) c=(jclass)(*env)->NewGlobalRef(env,c); _cpmidCls[")
+                    .append(i).append("]=c; if (c) { ");
             if ("1".equals(m[3]))
                 body.append("_cpmidR[").append(i).append("]=(*env)->GetStaticMethodID(env,c,\"")
-                        .append(m[1]).append("\",\"").append(m[2]).append("\"); } }\n");
+                        .append(escC(m[1])).append("\",\"").append(escC(m[2])).append("\"); } if (!_cpmidR[")
+                        .append(i).append("]) { _init_ok=0; if (!(*env)->ExceptionCheck(env)) { jclass _nme=(*env)->FindClass(env,\"java/lang/NoSuchMethodError\"); if (_nme) (*env)->ThrowNew(env,_nme,\"")
+                        .append(escC(m[0])).append(".").append(escC(m[1])).append(" ").append(escC(m[2])).append("\"); } } }\n");
             else
                 body.append("_cpmidR[").append(i).append("]=(*env)->GetMethodID(env,c,\"")
-                        .append(m[1]).append("\",\"").append(m[2]).append("\"); } }\n");
+                        .append(escC(m[1])).append("\",\"").append(escC(m[2])).append("\"); } if (!_cpmidR[")
+                        .append(i).append("]) { _init_ok=0; if (!(*env)->ExceptionCheck(env)) { jclass _nme=(*env)->FindClass(env,\"java/lang/NoSuchMethodError\"); if (_nme) (*env)->ThrowNew(env,_nme,\"")
+                        .append(escC(m[0])).append(".").append(escC(m[1])).append(" ").append(escC(m[2])).append("\"); } } }\n");
         }
-        body.append("    _init=2;\n  }\n");
+        body.append("      }\n")
+            .append("      if (_init_ok && !(*env)->ExceptionCheck(env)) _init=2; else _init=3;\n")
+            .append("      break;\n")
+            .append("    }\n")
+            .append("#if defined(_WIN32)\n      Sleep(1);\n#else\n      sched_yield();\n#endif\n")
+            .append("  }\n")
+            .append("  if (_init != 2) { if (_mutBC) free(_mutBC);\n");
+        if (cRet.equals("void")) {
+            body.append("    return;\n");
+        } else if (retType.getSort() == Type.LONG) {
+            body.append("    return (jlong)0;\n");
+        } else if (retType.getSort() == Type.FLOAT) {
+            body.append("    return (jfloat)0;\n");
+        } else if (retType.getSort() == Type.DOUBLE) {
+            body.append("    return (jdouble)0;\n");
+        } else if (retType.getSort() == Type.OBJECT || retType.getSort() == Type.ARRAY) {
+            body.append("    return NULL;\n");
+        } else {
+            body.append("    return 0;\n");
+        }
+        body.append("  }\n");
 
-        // Build _args[] with CP arrays + sizes.
+        // Build _a[] with CP arrays + sizes.
         body.append("  void* _a[]={ ");
         appendPtrArg(body, "_cpclsR", nc);
         appendPtrArg(body, "_cpfldR", nf);
@@ -506,43 +617,110 @@ public final class JniBytecodeInterp {
         appendPtrArg(body, symbol + "_cpdouble", nd);
         appendPtrArg(body, symbol + "_cpfloat", nfl);
         appendPtrArg(body, symbol + "_extab", nx);
-        // args[36] = pointer to key_seed (for v3 entry)
-        body.append("(void*)&").append(symbol).append("_key, ");
+        // args[36] = key_seed pointer for ISA-3; typed argument descriptors for ISA-4.
+        if (isa == 3) {
+            body.append("(void*)&").append(symbol).append("_key, ");
+        } else {
+            if (!midKeys.isEmpty()) {
+                body.append("(void*)").append(symbol).append("_cpmid_argt, ");
+            } else {
+                body.append("NULL, ");
+            }
+        }
         for (int i = 2; i < cArgs.length; i++)
             body.append("(void*)(intptr_t)").append("_a" + (i - 2)).append(", ");
         body.append("NULL };\n");
 
-        // The interpreter occupies local[0] for the receiver ONLY when it's non-NULL.
-        // For static methods we pass NULL so locals start at slot 0. Constructors
-        // are instance methods: <init> receives the newly allocated object and
-        // MUST land in locals[0] (this + instance field access depend on it).
+        int localsCount = mn.maxLocals;
+        if (localsCount > 256) localsCount = 256;
         boolean isStatic = (mn.access & Opcodes.ACC_STATIC) != 0;
         String recvExpr = isStatic ? "NULL" : "_recv";
-        int localsCount = mn.maxLocals;  // no override needed when receiver=NULL for static
-        // Clamp the frame the interpreter allocates into its fixed-size
-        // locals[]/stack[] arrays (KBOX_MAX_SLOTS=256); selection already rejects
-        // oversized frames, this is defense-in-depth against any straggler.
-        if (localsCount > 256) localsCount = 256;
 
-        // Use v3 entry: encrypted bytecode + per-instruction decrypt + execution erasure.
-        body.append("  kbox_value_t _r=kbox_jvm_interp_v3(env,")
-                .append(recvExpr)
-                .append(",").append(symbol).append("_bc,").append(raw.length)
-                .append(",_a,").append(localsCount).append(",").append(mn.maxStack)
-                .append(",_mutBC);\n");
-        body.append("  if (_mutBC) free(_mutBC);\n");
+        if (isa == 3) {
+            body.append("  kbox_value_t _r=kbox_jvm_interp_v3(env,")
+                    .append(recvExpr)
+                    .append(",").append(symbol).append("_bc,").append(raw.length)
+                    .append(",_a,").append(localsCount).append(",").append(mn.maxStack)
+                    .append(",_mutBC);\n");
+        } else {
+            // Typed ISA-4 ABI: every Java argument is tagged so the interpreter can
+            // distinguish primitives, category-2 values and legitimate null references.
+            if (argTypes.length == 0) {
+                body.append("  const kbox_arg_t* _typed_args=NULL; int _argc=0;\n");
+            } else {
+                body.append("  kbox_arg_t _typed_args[").append(argTypes.length).append("];\n");
+                body.append("  memset(_typed_args,0,sizeof(_typed_args));\n");
+                for (int i = 0; i < argTypes.length; i++) {
+                    Type t = argTypes[i];
+                    String tag = typeTag(t);
+                    body.append("  _typed_args[").append(i).append("].tag='").append(tag).append("';\n");
+                    body.append("  _typed_args[").append(i).append("].raw_slots=")
+                            .append((t.getSort() == Type.LONG || t.getSort() == Type.DOUBLE) ? 2 : 1).append(";\n");
+                    body.append("  _typed_args[").append(i).append("].value.");
+                    switch (t.getSort()) {
+                        case Type.BOOLEAN: case Type.BYTE: case Type.CHAR: case Type.SHORT: case Type.INT:
+                            body.append("i=(jint)_a").append(i).append(";\n"); break;
+                        case Type.LONG: body.append("l=(jlong)_a").append(i).append(";\n"); break;
+                        case Type.FLOAT: body.append("f=(jfloat)_a").append(i).append(";\n"); break;
+                        case Type.DOUBLE: body.append("d=(jdouble)_a").append(i).append(";\n"); break;
+                        default: body.append("ptr=(void*)_a").append(i).append(";\n"); break;
+                    }
+                }
+                body.append("  int _argc=").append(argTypes.length).append(";\n");
+            }
+            body.append("  kbox_v4_result_t _r=kbox_jvm_interp_v4(env,")
+                    .append(isStatic ? "NULL" : "_recv").append(",").append(isStatic ? 1 : 0)
+                    .append(",").append(symbol).append("_bc,").append(containerLen)
+                    .append(",_a,_typed_args,_argc,").append(localsCount).append(",").append(mn.maxStack)
+                    .append(",_mutBC);\n");
+            body.append("  if (_mutBC) free(_mutBC); _mutBC=NULL;\n");
+            body.append("  if (_r.status==1) {\n");
+            if (cRet.equals("void")) body.append("    return;\n");
+            else if (retType.getSort() == Type.LONG) body.append("    return (jlong)0;\n");
+            else if (retType.getSort() == Type.FLOAT) body.append("    return (jfloat)0;\n");
+            else if (retType.getSort() == Type.DOUBLE) body.append("    return (jdouble)0;\n");
+            else if (retType.getSort() == Type.OBJECT || retType.getSort() == Type.ARRAY) body.append("    return NULL;\n");
+            else body.append("    return 0;\n");
+            body.append("  }\n");
+            body.append("  if (_r.status==2) { jclass _ie=(*env)->FindClass(env,\"java/lang/InternalError\"); if (_ie && !(*env)->ExceptionCheck(env)) (*env)->ThrowNew(env,_ie,\"JNIC V4 internal failure\");\n");
+            
+            if (!cRet.equals("void")) {
+                if (retType.getSort() == Type.LONG) body.append("    return (jlong)0;\n");
+                else if (retType.getSort() == Type.FLOAT) body.append("    return (jfloat)0;\n");
+                else if (retType.getSort() == Type.DOUBLE) body.append("    return (jdouble)0;\n");
+                else if (retType.getSort() == Type.OBJECT || retType.getSort() == Type.ARRAY) body.append("    return NULL;\n");
+                else body.append("    return 0;\n");
+            } else {
+                body.append("    return;\n");
+            }
+            body.append("  }\n");
+        }
+        if (isa == 3) {
+            body.append("  if (_mutBC) free(_mutBC);\n");
+        }
 
         int s = retType.getSort();
-        if (s == Type.VOID) body.append("  return;\n");
-        else if (s <= Type.INT) body.append("  return _r.i;\n");
-        else if (s == Type.LONG) body.append("  return _r.l;\n");
-        else if (s == Type.FLOAT) body.append("  return _r.f;\n");
-        else if (s == Type.DOUBLE) body.append("  return _r.d;\n");
-        else body.append("  return (jobject)(intptr_t)_r.l;\n");
+        if (isa == 3) {
+            if (s == Type.VOID) body.append("  return;\n");
+            else if (s <= Type.INT) body.append("  return _r.i;\n");
+            else if (s == Type.LONG) body.append("  return _r.l;\n");
+            else if (s == Type.FLOAT) body.append("  return _r.f;\n");
+            else if (s == Type.DOUBLE) body.append("  return _r.d;\n");
+            else body.append("  return (jobject)(intptr_t)_r.l;\n");
+        } else {
+            if (s == Type.VOID) body.append("  return;\n");
+            else if (s <= Type.INT) body.append("  return _r.value.i;\n");
+            else if (s == Type.LONG) body.append("  return _r.value.l;\n");
+            else if (s == Type.FLOAT) body.append("  return _r.value.f;\n");
+            else if (s == Type.DOUBLE) body.append("  return _r.value.d;\n");
+            else body.append("  return (jobject)_r.value.ptr;\n");
+        }
         body.append("}\n");
 
         String fullBody = bcArray + "\n" + keySeedVar + "\n" + cpDecls + "\n" + body;
-        return new InterpFn(symbol, className, mn.name, mn.desc, fullBody, cArgs, raw.length);
+        return new InterpFn(symbol, className, mn.name, mn.desc, fullBody, cArgs,
+                raw.length, containerLen, isa, (mn.access & Opcodes.ACC_STATIC) != 0,
+                argTypes.length);
     }
 
     private static void appendPtrArg(StringBuilder sb, String arrName, int count) {
@@ -705,13 +883,13 @@ public final class JniBytecodeInterp {
 
     @SuppressWarnings("unchecked")
     private static byte[] serializeBytecode(MethodNode mn, CPIdxMap idxMap,
-                                            Map<LabelNode, Integer> labelOffsets) {
+                                            Map<LabelNode, Integer> labelOffsets, int isa) {
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
         // Write opcodes with sequential CP indices.
         for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
             if (insn instanceof FrameNode || insn instanceof LineNumberNode) continue;
             if (insn instanceof LabelNode) continue;
-            writeInsn(bos, insn, labelOffsets, idxMap, mn);
+            writeInsn(bos, insn, labelOffsets, idxMap, mn, isa);
         }
         return bos.toByteArray();
     }
@@ -720,7 +898,8 @@ public final class JniBytecodeInterp {
                                   AbstractInsnNode insn,
                                   Map<LabelNode, Integer> labelOffsets,
                                   CPIdxMap idxMap,
-                                  MethodNode mn) {
+                                  MethodNode mn,
+                                  int isa) {
         int op = insn.getOpcode();
         if (op < 0) return;
         bos.write(op);
@@ -764,6 +943,10 @@ public final class JniBytecodeInterp {
         } else if (insn instanceof JumpInsnNode) {
             JumpInsnNode j = (JumpInsnNode) insn;
             Integer tgt = labelOffsets.get(j.label);
+            if (tgt == null && isa == 4) {
+                throw new IllegalStateException("JNIC ISA-4: missing target label for "
+                        + mn.name + mn.desc);
+            }
             // branchOff relative to opcode address (not after instruction).
             // bos.size() = opcode_addr + 1 (opcode was just written).
             int branchOff = tgt != null ? tgt - (bos.size() - 1) : 0;
@@ -773,18 +956,30 @@ public final class JniBytecodeInterp {
                     || nop == Opcodes.CHECKCAST || nop == Opcodes.INSTANCEOF)) {
             String name = ((TypeInsnNode) insn).desc;
             Integer seq = idxMap.clsIdx.get(name);
+            if (seq == null && isa == 4) {
+                throw new IllegalStateException("JNIC ISA-4: missing class CP entry for "
+                        + name + " in " + mn.name + mn.desc);
+            }
             writeShort(bos, seq != null ? seq.shortValue() : 0);
         } else if (insn instanceof FieldInsnNode) {
             FieldInsnNode f = (FieldInsnNode) insn;
             boolean st = f.getOpcode() == Opcodes.GETSTATIC || f.getOpcode() == Opcodes.PUTSTATIC;
             String sig = f.owner + ":" + f.name + ":" + f.desc + ":" + (st ? "1" : "0");
             Integer seq = idxMap.fldIdx.get(sig);
+            if (seq == null && isa == 4) {
+                throw new IllegalStateException("JNIC ISA-4: missing field CP entry for "
+                        + sig + " in " + mn.name + mn.desc);
+            }
             writeShort(bos, seq != null ? seq.shortValue() : 0);
         } else if (insn instanceof MethodInsnNode) {
             MethodInsnNode m = (MethodInsnNode) insn;
             boolean isStatic = m.getOpcode() == Opcodes.INVOKESTATIC;
             String sig = m.owner + ":" + m.name + ":" + m.desc + ":" + (isStatic ? "1" : "0");
             Integer seq = idxMap.midIdx.get(sig);
+            if (seq == null && isa == 4) {
+                throw new IllegalStateException("JNIC ISA-4: missing method CP entry for "
+                        + sig + " in " + mn.name + mn.desc);
+            }
             writeShort(bos, seq != null ? seq.shortValue() : 0);
         } else if (insn instanceof LdcInsnNode) {
             // Tagged sequential-CP operand (mirrors the C LDC handler):
@@ -817,6 +1012,10 @@ public final class JniBytecodeInterp {
                         "unsupported LDC constant " + ldc.cst.getClass().getSimpleName()
                                 + " (" + ldc.cst + ") in method " + mn.name + mn.desc);
             }
+            if (seq == null && isa == 4) {
+                throw new IllegalStateException("JNIC ISA-4: missing LDC CP entry for "
+                        + ldc.cst + " in " + mn.name + mn.desc);
+            }
             int raw = tag | (seq != null ? seq : 0);
             writeShort(bos, (short) raw);
         } else if (insn instanceof TableSwitchInsnNode) {
@@ -824,35 +1023,48 @@ public final class JniBytecodeInterp {
             // start = position of the opcode byte (rel targets are relative to it).
             TableSwitchInsnNode ts = (TableSwitchInsnNode) insn;
             int start = bos.size() - 1;
-            writeInt(bos, relOf(labelOffsets, ts.dflt, start));
+            writeInt(bos, relOf(labelOffsets, ts.dflt, start, isa, mn));
             writeInt(bos, ts.min);
             writeInt(bos, ts.max);
-            for (LabelNode lbl : ts.labels) writeInt(bos, relOf(labelOffsets, lbl, start));
+            for (LabelNode lbl : ts.labels) writeInt(bos, relOf(labelOffsets, lbl, start, isa, mn));
         } else if (insn instanceof LookupSwitchInsnNode) {
             LookupSwitchInsnNode ls = (LookupSwitchInsnNode) insn;
             int start = bos.size() - 1;
-            writeInt(bos, relOf(labelOffsets, ls.dflt, start));
+            writeInt(bos, relOf(labelOffsets, ls.dflt, start, isa, mn));
             writeInt(bos, ls.keys.size());
             for (int i = 0; i < ls.keys.size(); i++) {
                 writeInt(bos, ls.keys.get(i));
-                writeInt(bos, relOf(labelOffsets, ls.labels.get(i), start));
+                writeInt(bos, relOf(labelOffsets, ls.labels.get(i), start, isa, mn));
             }
         } else if (insn instanceof MultiANewArrayInsnNode) {
             MultiANewArrayInsnNode ma = (MultiANewArrayInsnNode) insn;
             Integer seq = idxMap.clsIdx.get(ma.desc);
+            if (seq == null && isa == 4) {
+                throw new IllegalStateException("JNIC ISA-4: missing MULTIANEWARRAY class entry for "
+                        + ma.desc + " in " + mn.name + mn.desc);
+            }
             writeShort(bos, seq != null ? seq.shortValue() : 0);
             bos.write(ma.dims);
         } else if (insn instanceof InvokeDynamicInsnNode) {
             InvokeDynamicInsnNode id = (InvokeDynamicInsnNode) insn;
             Integer seq = idxMap.indyIdx.get(id);
+            if (seq == null && isa == 4) {
+                throw new IllegalStateException("JNIC ISA-4: missing INVOKEDYNAMIC CP entry for "
+                        + id.name + id.desc + " in " + mn.name + mn.desc);
+            }
             writeShort(bos, seq != null ? seq.shortValue() : 0);
             writeShort(bos, (short) 0); // second word is unused zero (matches insnSize)
         }
     }
 
     /** Absolute target offset of a label relative to the switch opcode position. */
-    private static int relOf(Map<LabelNode, Integer> labelOffsets, LabelNode label, int start) {
+    private static int relOf(Map<LabelNode, Integer> labelOffsets, LabelNode label,
+                              int start, int isa, MethodNode mn) {
         Integer t = labelOffsets.get(label);
+        if (t == null && isa == 4) {
+            throw new IllegalStateException("JNIC ISA-4: missing switch target label in "
+                    + mn.name + mn.desc);
+        }
         return (t != null) ? (t - start) : 0;
     }
 
@@ -960,17 +1172,28 @@ public final class JniBytecodeInterp {
      *  KBOX_CATCH_ALL for a catch-all block. Layout matches the C
      *  kbox_ex_handler_t consumed by kbox_jnic_interp_v3.c. */
     private static int[] serializeExTable(MethodNode mn, CPIdxMap idxMap,
-                                          Map<LabelNode, Integer> labelOffsets) {
+                                          Map<LabelNode, Integer> labelOffsets, int isa) {
         if (mn.tryCatchBlocks == null || mn.tryCatchBlocks.isEmpty()) return new int[0];
         int[] out = new int[mn.tryCatchBlocks.size() * 4];
         int k = 0;
         for (TryCatchBlockNode t : mn.tryCatchBlocks) {
-            int start   = labelOffsets.getOrDefault(t.start, 0);
-            int end     = labelOffsets.getOrDefault(t.end, 0);
-            int handler = labelOffsets.getOrDefault(t.handler, 0);
+            Integer startObj = labelOffsets.get(t.start);
+            Integer endObj = labelOffsets.get(t.end);
+            Integer handlerObj = labelOffsets.get(t.handler);
+            if (isa == 4 && (startObj == null || endObj == null || handlerObj == null)) {
+                throw new IllegalStateException("JNIC ISA-4: missing exception-table label in "
+                        + mn.name + mn.desc);
+            }
+            int start   = startObj != null ? startObj : 0;
+            int end     = endObj != null ? endObj : 0;
+            int handler = handlerObj != null ? handlerObj : 0;
             int catchType = KBOX_CATCH_ALL;
             if (t.type != null) {
                 Integer seq = idxMap.clsIdx.get(t.type);
+                if (seq == null && isa == 4) {
+                    throw new IllegalStateException("JNIC ISA-4: missing catch type CP entry for "
+                            + t.type + " in " + mn.name + mn.desc);
+                }
                 catchType = (seq != null) ? seq : KBOX_CATCH_ALL;
             }
             out[k++] = start;

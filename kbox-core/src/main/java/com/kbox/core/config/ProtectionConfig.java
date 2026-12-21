@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import com.kbox.core.KBoxException;
 import com.kbox.core.log.KBoxLog;
 
 /**
@@ -69,6 +70,10 @@ public final class ProtectionConfig {
      *  micro-ops between translated VMP instructions so the interpreter stream is never a
      *  linear, analysable opcode sequence. Max useful strength: 4. */
     private int vmpInterleave = 0;
+    /** NextGen1219: VMP instruction-set architecture (1 = legacy, 2 = fixed-record KBX2). */
+    private int vmpIsa = 1;
+    /** NextGen1219: JNIC native interpreter ISA (3 = legacy, 4 = next-gen). */
+    private int jnicIsa = 3;
     /** BrainfuckShield（二次虚拟化，仅对 VMP 方法生效）: 把每个 VMP 方法的 ChaCha20
      *  密文流按 per-build/per-method 随机<em>私有方言</em>重编码成「磁带程序」（KBFT）
      *  存入 {@code $vmp_<n>} 字段。运行期 {@code BfInterpreter} 先逐格回放解码才能交给
@@ -392,6 +397,30 @@ public final class ProtectionConfig {
     // --- Strength knobs ---
     /** 1=light, 2=medium, 3=aggressive. Higher means more opaque predicates / bogus branches. */
     private int controlFlowStrength = 2;
+    /** CFG structure dispatcher toggle. When enabled it participates in the
+     *  existing control-flow stage; when disabled the original obfuscator still
+     *  runs with its legacy behavior. */
+    private boolean cfgGraphDispatcher = true;
+    /** NextGen20261220 pump-technology enhancement layer (real transform
+     *  implementations; default-off for backwards compatibility). */
+    private boolean pumpEnabled = false;
+    private boolean pumpStrictMode = true;
+    private boolean pumpSpt = false;
+    private boolean pumpDft = false;
+    private boolean pumpTsc = false;
+    private boolean pumpOsc = false;
+    private boolean pumpCrc = false;
+    private boolean pumpEoc = false;
+    private boolean pumpMsc = false;
+    private boolean pumpMse = false;
+    private boolean pumpCgo = false;
+    private boolean pumpSce = false;
+    private boolean pumpPgm = false;
+    private boolean pumpSra = false;
+    private boolean pumpAcf = false;
+    private boolean pumpBdi = false;
+    /** Optional output directory for pump reports; null = work directory. */
+    private String pumpReportDir = null;
     /** S6 flattener EPL sweet-spot: only flatten methods whose real (non-label)
      *  instruction count is within [flattenerMinInsns, flattenerMaxInsns]. A huge
      *  flattened switch risks StackMapTable precision blow-up (the primary static
@@ -825,6 +854,16 @@ public final class ProtectionConfig {
     public void setEnableOtp(boolean v) { enableOtp = v; }
     public int getVmpInterleave() { return vmpInterleave; }
     public void setVmpInterleave(int v) { vmpInterleave = Math.max(0, v); }
+    public int getVmpIsa() { return vmpIsa; }
+    public void setVmpIsa(int v) {
+        if (v != 1 && v != 2 && v != 3) throw new KBoxException("vmpIsa must be 1, 2 or 3, got " + v);
+        vmpIsa = v;
+    }
+    public int getJnicIsa() { return jnicIsa; }
+    public void setJnicIsa(int v) {
+        if (v != 3 && v != 4) throw new KBoxException("jnicIsa must be 3 or 4, got " + v);
+        jnicIsa = v;
+    }
     public boolean isBrainfuckShield() { return brainfuckShield; }
     public void setBrainfuckShield(boolean v) { brainfuckShield = v; }
     public int getBrainfuckShieldLevel() { return brainfuckShieldLevel; }
@@ -977,7 +1016,7 @@ public final class ProtectionConfig {
     // === L3 type-confusion ===
     /** 0=off, 1=locals only, 2=+exception arg relay, 3=+reflection redirection.
      *  Opt-in (default off) because these are high-risk bytecode rewrites. */
-    private int typeConfusionStrength = 0;
+    private int typeConfusionStrength = 1;
     public int getTypeConfusionStrength() { return typeConfusionStrength; }
     public void setTypeConfusionStrength(int v) { typeConfusionStrength = Math.max(0, Math.min(3, v)); }
     // === KRYPTON-X 7.0 (KX) ===
@@ -1038,6 +1077,49 @@ public final class ProtectionConfig {
     public void setControlFlowStrength(int v) { controlFlowStrength = Math.max(1, Math.min(3, v)); }
     public int getStringEncryptionStrength() { return stringEncryptionStrength; }
     public void setStringEncryptionStrength(int v) { stringEncryptionStrength = Math.max(1, Math.min(3, v)); }
+
+    public boolean isCfgGraphDispatcher() { return cfgGraphDispatcher; }
+    public void setCfgGraphDispatcher(boolean v) { cfgGraphDispatcher = v; }
+    public boolean isPumpEnabled() { return pumpEnabled; }
+    public void setPumpEnabled(boolean v) { pumpEnabled = v; }
+    public boolean isPumpStrictMode() { return pumpStrictMode; }
+    public void setPumpStrictMode(boolean v) { pumpStrictMode = v; }
+    public boolean isPumpSpt() { return pumpSpt; }
+    public void setPumpSpt(boolean v) { pumpSpt = v; }
+    public boolean isPumpDft() { return pumpDft; }
+    public void setPumpDft(boolean v) { pumpDft = v; }
+    public boolean isPumpTsc() { return pumpTsc; }
+    public void setPumpTsc(boolean v) { pumpTsc = v; }
+    public boolean isPumpOsc() { return pumpOsc; }
+    public void setPumpOsc(boolean v) { pumpOsc = v; }
+    public boolean isPumpCrc() { return pumpCrc; }
+    public void setPumpCrc(boolean v) { pumpCrc = v; }
+    public boolean isPumpEoc() { return pumpEoc; }
+    public void setPumpEoc(boolean v) { pumpEoc = v; }
+    public boolean isPumpMsc() { return pumpMsc; }
+    public void setPumpMsc(boolean v) { pumpMsc = v; }
+    public boolean isPumpMse() { return pumpMse; }
+    public void setPumpMse(boolean v) { pumpMse = v; }
+    public boolean isPumpCgo() { return pumpCgo; }
+    public void setPumpCgo(boolean v) { pumpCgo = v; }
+    public boolean isPumpSce() { return pumpSce; }
+    public void setPumpSce(boolean v) { pumpSce = v; }
+    public boolean isPumpPgm() { return pumpPgm; }
+    public void setPumpPgm(boolean v) { pumpPgm = v; }
+    public boolean isPumpSra() { return pumpSra; }
+    public void setPumpSra(boolean v) { pumpSra = v; }
+    public boolean isPumpAcf() { return pumpAcf; }
+    public void setPumpAcf(boolean v) { pumpAcf = v; }
+    public boolean isPumpBdi() { return pumpBdi; }
+    public void setPumpBdi(boolean v) { pumpBdi = v; }
+    public String getPumpReportDir() { return pumpReportDir; }
+    public void setPumpReportDir(String v) { pumpReportDir = v; }
+    /** All fourteen pump technologies enabled in the advanced preset. */
+    public boolean isPumpAdvanced() {
+        return pumpEnabled && pumpSpt && pumpDft && pumpTsc && pumpOsc && pumpCrc
+                && pumpEoc && pumpMsc && pumpMse && pumpCgo && pumpSce && pumpPgm
+                && pumpSra && pumpAcf && pumpBdi;
+    }
 
     public Set<String> getKeepPrefixes() { return keepPrefixes; }
     public Set<String> getExcludeControlFlowPrefixes() { return excludeControlFlowPrefixes; }
@@ -1282,6 +1364,8 @@ public final class ProtectionConfig {
         c.enableBfvm = enableBfvm;
         c.enableOtp = enableOtp;
         c.vmpInterleave = vmpInterleave;
+        c.vmpIsa = vmpIsa;
+        c.jnicIsa = jnicIsa;
         c.brainfuckShield = brainfuckShield;
         c.brainfuckShieldLevel = brainfuckShieldLevel;
         c.enableVmpNative = enableVmpNative;
@@ -1304,6 +1388,13 @@ public final class ProtectionConfig {
         c.nullGuard = nullGuard;
         c.controlFlowStrength = controlFlowStrength;
         c.stringEncryptionStrength = stringEncryptionStrength;
+        c.cfgGraphDispatcher = cfgGraphDispatcher;
+        c.pumpEnabled = pumpEnabled;
+        c.pumpStrictMode = pumpStrictMode;
+        c.pumpSpt = pumpSpt; c.pumpDft = pumpDft; c.pumpTsc = pumpTsc; c.pumpOsc = pumpOsc;
+        c.pumpCrc = pumpCrc; c.pumpEoc = pumpEoc; c.pumpMsc = pumpMsc; c.pumpMse = pumpMse;
+        c.pumpCgo = pumpCgo; c.pumpSce = pumpSce; c.pumpPgm = pumpPgm; c.pumpSra = pumpSra;
+        c.pumpAcf = pumpAcf; c.pumpBdi = pumpBdi; c.pumpReportDir = pumpReportDir;
         c.keepPrefixes.addAll(keepPrefixes);
         c.excludeControlFlowPrefixes.addAll(excludeControlFlowPrefixes);
         c.keepMembers.addAll(keepMembers);
@@ -1411,7 +1502,8 @@ public final class ProtectionConfig {
     public String toString() {
         return "ProtectionConfig{rename=" + renameIdentifiers + ", strings=" + encryptStrings
                 + ", cf=" + obfuscateControlFlow + "(" + controlFlowStrength + ")"
-                + ", classEnc=" + encryptClasses + ", vmp=" + enableVmp + ", vmpInterleave=" + vmpInterleave
+                + ", classEnc=" + encryptClasses + ", vmp=" + enableVmp + ", vmpInterleave=" + vmpInterleave + ", vmpIsa=" + vmpIsa + ", jnicIsa=" + jnicIsa + ", cfgGraph=" + cfgGraphDispatcher
+                + ", pump=" + pumpEnabled + "/" + (isPumpAdvanced() ? "advanced" : "custom")
                 + ", bfvm=" + enableBfvm + "(" + bfvmMethods.size() + ")"
                 + ", bfShield=" + brainfuckShield + "(" + brainfuckShieldLevel + ")"
                 + ", reflGate=" + reflectionGate
@@ -1576,6 +1668,13 @@ public final class ProtectionConfig {
         buildSigBind = 3;
         // ---- reflection gate（自动 allowlist） ----
         reflectionGate = true;
+        // ---- NextGen20261220 pump technology advanced preset ----
+        pumpEnabled = true;
+        pumpStrictMode = true;
+        pumpSpt = true; pumpDft = true; pumpTsc = true; pumpOsc = true;
+        pumpCrc = true; pumpEoc = true; pumpMsc = true; pumpMse = true;
+        pumpCgo = true; pumpSce = true; pumpPgm = true; pumpSra = true;
+        pumpAcf = true; pumpBdi = true;
         // ---- auto-adaptation / resilience ----
         autoAdaptMinecraft = true;
         silentShield = true;

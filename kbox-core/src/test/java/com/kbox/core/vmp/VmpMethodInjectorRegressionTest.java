@@ -46,6 +46,35 @@ public class VmpMethodInjectorRegressionTest {
         assertTrue("the original body was replaced by the VMP dispatch stub", dispatchStubFound);
     }
 
+    @Test public void failedSecondInjectionRollsBackWholeClassTransaction() {
+        ClassNode owner = classNode(Opcodes.ACC_PUBLIC, "example/Rollback");
+        MethodNode first = constantMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "first");
+        MethodNode second = constantMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "second");
+        // Constructors are explicitly rejected by V2. Put the eligible method
+        // first in the list so it is mutated before the second method fails.
+        owner.methods.add(first);
+        owner.methods.add(second);
+        String firstKey = owner.name + "#first#()I";
+        String secondKey = owner.name + "#second#()I";
+        Map<String, VmpTranslator.Result> planned = new HashMap<>();
+        planned.put(firstKey, VmpTranslator.translate(first));
+        // Force the second injection to fail through the unsupported-ISA
+        // branch after the first method has already been rewritten.
+        VmpTranslator.Result bad = new VmpTranslator.Result(new byte[0], new Object[0], 0, 0, 0, null, 0, 99);
+        planned.put(secondKey, bad);
+
+        int originalFields = owner.fields.size();
+        int firstInsnCount = first.instructions.size();
+        Set<String> injected = new VmpMethodInjector().rewrite(owner, planned);
+
+        assertTrue("failed transaction reports no injected methods", injected.isEmpty());
+        assertEquals("all injected fields restored", originalFields, owner.fields.size());
+        assertEquals("first method body restored", firstInsnCount, first.instructions.size());
+        assertEquals("second method body restored", 2, second.instructions.size());
+        assertFalse(planned.containsKey(firstKey));
+        assertFalse(planned.containsKey(secondKey));
+    }
+
     @Test public void interfaceMethodsAreNotReportedAsInjected() {
         ClassNode owner = classNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_INTERFACE,
                 "example/Contract");

@@ -1,7 +1,7 @@
-﻿# =====================================================================
+# =====================================================================
 # build.ps1 - KBox Obfuscator NextGen 手工构建（无需 Maven）
 #
-# 产出: dist/kbox-obfuscator-nextgen-3.0.6.jar —— 自包含 fat jar
+# 产出: dist/kbox-obfuscator-nextgen-NextGen20261220.jar —— 自包含 fat jar
 #       （kbox-core + kbox-cli + kbox-gui + ASM + kotlinx-metadata + kotlin-stdlib）
 #
 # 模块发布目标:
@@ -30,7 +30,7 @@ if (-not $BuildDir) {
 $Classes = Join-Path $BuildDir 'classes'
 $Libs    = Join-Path $BuildDir 'libs'
 $Dist    = Join-Path $Root 'dist'
-$JarOut  = Join-Path $Dist 'kbox-obfuscator-nextgen-3.0.6.jar'
+$JarOut  = Join-Path $Dist 'kbox-obfuscator-nextgen-NextGen20261220.jar'
 
 # 运行时依赖（asm-util 需要 asm-analysis；kotlinx-metadata 需要 kotlin-stdlib）
 $Deps = @(

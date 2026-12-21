@@ -6,7 +6,7 @@
 
     <groupId>com.kbox</groupId>
     <artifactId>kbox-obfuscator</artifactId>
-    <version>3.0.6</version>
+    <version>NextGen20261220</version>
     <packaging>pom</packaging>
     <name>KBox Obfuscator NextGen</name>
     <description>JVM application protection and obfuscation toolkit</description>
@@ -44,6 +44,11 @@
             <dependency>
                 <groupId>org.ow2.asm</groupId>
                 <artifactId>asm-util</artifactId>
+                <version>${asm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.ow2.asm</groupId>
+                <artifactId>asm-analysis</artifactId>
                 <version>${asm.version}</version>
             </dependency>
         </dependencies>

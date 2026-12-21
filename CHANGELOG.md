@@ -4,6 +4,27 @@
 
 ---
 
+## NextGen20261220 — 2026-12-20 (Maven version NextGen20261220)
+
+### Added
+- JNIC V4 typed argument/result ABI and strict ISA-4 serialization/frame checks; real GCC/JNI execution test.
+- CFG graph dispatcher configuration gate and integration metrics.
+- `pumpTechnology.*` enhancement namespace with measured analysis, orchestration and build reports; real OSC synthetic-state, DFT MBA, SCE class-frame verification and pump differential tests.
+- HTML/Swing UI refresh: pump matrix, live report panels, async online font (1500 ms timeout) with system fallback.
+- Version identity unified to `NextGen20261220`.
+- VMP V3 non-constructor `INVOKESPECIAL` support for `super.method()` and `Interface.super.method()`, using a transformed-class-bound `MethodHandles.Lookup.findSpecial`.
+- JNIC V4 wide-slot (`long`/`double`) argument slot advance fix and bounded stack-op duplication guards in the native v4 interpreter.
+- CFG dispatcher fail-closed path now throws via `ACONST_NULL; ATHROW` instead of injecting `NEW`, preserving V3 translatability after CFG.
+- Pump report now separates `declaredFields` from `fieldAccesses`; CRC/TSC/OSC/EOC execution is counted once in `PumpTechnologyEngine`.
+
+### Verification
+- `mvn test`: 24 suites, 115 tests, 0 failures, 0 errors, 0 skips.
+- `mvn -DskipTests package`: full reactor success.
+- `tools/diff-e2e/run.ps1`: 4/4 profiles PASS (`vmp-only`, `combo`, `jnic-v4`, `pump`), exact original/protected output equivalence.
+
+### Boundaries
+- Cross-platform/ARM64 native matrices and complete pump framework/dynamic semantics remain bounded or blocked; no unbreakable/commercial-strongest claim is made.
+
 ## NextGen20261115 — 2026-11-15 (Maven version 3.0.6)
 
 ### 变更
@@ -53,6 +74,49 @@
 - 延迟导入、序号导出的序号连续性、并发调用、AV 共存未测试。
 
 ---
+
+## NextGen1219 (2026-12-19)
+
+### Added
+- `VmpLowering`: lowers `TABLESWITCH` / `LOOKUPSWITCH` into compare-and-branch
+  chains and 1-2 dimensional `MULTIANEWARRAY` into `NEWARRAY`/`ANEWARRAY` plus a
+  row loop, all on the existing VMP ISA. 3+ dimensions are rejected and the
+  method keeps its original body.
+- `VmpSwitchLoweringTest`: differential tests over real compiled switch and
+  multi-array methods (dense, sparse, 2D, 1D component, grid loop, 3D rejection,
+  opcode sanity).
+- `crypto/Hkdf`: RFC 5869 HKDF-SHA256 (standard extract-then-expand), tested
+  against RFC Appendix A.1/A.2/A.3 vectors. The legacy runtime KDF keeps its
+  private, non-RFC construction and is documented as such.
+- Unified protection report: `report/ProtectionReport`, `report/Capability`,
+  `report/CapabilityRegistry`, `report/CapabilityStatus`, written as
+  `kbox-work/protection-report.txt` and `.json` for every build.
+- `ProtectionPipeline` records analyze / controlFlow / strings / vmp / packaging
+  stages and key metrics for that report.
+- `JnicOrchestrator` now reports configured vs translated vs failed methods with
+  reasons; `ProtectionPipeline` writes `jnic-coverage.txt`.
+- `VmpPipelineIntegrationTest`: compiles a real app, protects it through the
+  production pipeline, loads the protected jar in an isolated loader and
+  compares behavior.
+- `JnicCoverageReportTest`, `ProtectionReportTest`.
+- `tools/diff-e2e`: dependency-free differential harness (fixture + profiles +
+  runner) comparing original vs vmp-only vs combo output.
+- `docs/NextGen1219/`: source audit, capability status, technical debt,
+  compatibility matrix, upgrade plan, competitor research, technology selection,
+  references, implementation status, master/security/performance/compatibility
+  reports.
+
+### Fixed
+- `VmpCoverageReport.addFailed` no longer appends translation failures to the
+  unsupported list; failures get their own section.
+- Protection report now covers every announced stage automatically
+  (`StageRecorder`): per-stage duration, and an aborted build marks the stage
+  that died as FAILED. The native crypto build gets its own stage instead of
+  being charged to JNIC's duration.
+
+### Notes
+- Heterogeneous VMP 2.0 (independent ISA/engine) remains PLANNED.
+- ARM64/Android native targets remain BLOCKED on this host.
 
 ## 3.0.6 — 2026-10-25
 

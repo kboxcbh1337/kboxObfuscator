@@ -137,36 +137,34 @@ public final class KbnlKey {
     public static byte[] sessionEpoch() {
         byte[] e = _pre;
         if (e != null) return e;
-        byte[] root = HardwareKeyRing.fingerprint();
-        long t = System.nanoTime();
-        long st = 0L;
-        try { st = java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime(); } catch (Throwable ignored) {}
-        String mix = Long.toHexString(t) + "|" + Long.toHexString(st ^ t)
-                + "|" + System.identityHashCode(new Object());
-        byte[] mid = mix.getBytes(StandardCharsets.UTF_8);
-        byte[] tag = "kbnl-v3/session-epoch".getBytes(StandardCharsets.UTF_8);
-        byte[] m = new byte[root.length + mid.length + tag.length];
-        int o = 0;
-        System.arraycopy(root, 0, m, o, root.length);                          o += root.length;
-        System.arraycopy(mid, 0, m, o, mid.length);                             o += mid.length;
-        System.arraycopy(tag, 0, m, o, tag.length);
-        _pre = sha256(m);
-        return _pre;
+        synchronized (KbnlKey.class) {
+            e = _pre;
+            if (e == null) {
+                _pre = e = sessionEpochInternal();
+            }
+            return e;
+        }
     }
 
+    private static final java.lang.ThreadLocal<java.security.SecureRandom> _SR =
+            java.lang.ThreadLocal.withInitial(java.security.SecureRandom::new);
+
+    /**
+     * Per-JVM session entropy from the platform CSPRNG ({@code SecureRandom}),
+     * mixed with the build fingerprint. Timestamps / CPU counters are NOT used
+     * as an entropy source (they are predictable and not cryptographic); the
+     * CSPRNG is. Scope stays session-layer only — never folded into
+     * {@link #domainSeed(int)} / {@link #derive(int, byte[])}.
+     */
     private static byte[] sessionEpochInternal() {
         byte[] root = HardwareKeyRing.fingerprint();
-        long t = System.nanoTime();
-        long st = 0L;
-        try { st = java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime(); } catch (Throwable ignored) {}
-        String mix = Long.toHexString(t) + "|" + Long.toHexString(st ^ t)
-                + "|" + System.identityHashCode(new Object());
-        byte[] mid = mix.getBytes(StandardCharsets.UTF_8);
-        byte[] tag = "kbnl-v3/session-epoch".getBytes(StandardCharsets.UTF_8);
-        byte[] m = new byte[root.length + mid.length + tag.length];
+        byte[] rnd = new byte[32];
+        _SR.get().nextBytes(rnd);
+        byte[] tag = "kbnl-v5/session-epoch".getBytes(StandardCharsets.UTF_8);
+        byte[] m = new byte[root.length + rnd.length + tag.length];
         int o = 0;
         System.arraycopy(root, 0, m, o, root.length);                          o += root.length;
-        System.arraycopy(mid, 0, m, o, mid.length);                             o += mid.length;
+        System.arraycopy(rnd, 0, m, o, rnd.length);                            o += rnd.length;
         System.arraycopy(tag, 0, m, o, tag.length);
         return sha256(m);
     }
@@ -259,13 +257,33 @@ public final class KbnlKey {
         return _M1[i];
     }
 
-    /** True iff {@code blob[off..off+3]} equals the masked container magic. */
+    /** True iff {@code blob[off..off+3]} equals the legacy v1 masked container magic. */
     public static boolean isKbnl(byte[] blob, int off) {
         return blob.length >= off + 4
                 && (blob[off] & 0xFF) == (_M1[0] & 0xFF)
                 && (blob[off + 1] & 0xFF) == (_M1[1] & 0xFF)
                 && (blob[off + 2] & 0xFF) == (_M1[2] & 0xFF)
                 && (blob[off + 3] & 0xFF) == (_M1[3] & 0xFF);
+    }
+
+    // v2 authenticated container magic (masked "KBA2"). Distinct from the v1
+    // magic so readers can version-dispatch unambiguously without changing the
+    // legacy header layout. Writer: KbnlCodec.seal; readers: KbnlCodec.open.
+    private static final byte[] _M2 = {
+            (byte) ('K' ^ 0x3D), (byte) ('B' ^ 0xE9), (byte) ('A' ^ 0x18), (byte) ('2' ^ 0x6F) };
+
+    /** Masked v2 AEAD container magic byte i (0..3). */
+    public static byte kbnlAeadMagicByte(int i) {
+        return _M2[i];
+    }
+
+    /** True iff {@code blob[off..off+3]} equals the masked v2 AEAD magic. */
+    public static boolean isKbnlAead(byte[] blob, int off) {
+        return blob.length >= off + 4
+                && (blob[off] & 0xFF) == (_M2[0] & 0xFF)
+                && (blob[off + 1] & 0xFF) == (_M2[1] & 0xFF)
+                && (blob[off + 2] & 0xFF) == (_M2[2] & 0xFF)
+                && (blob[off + 3] & 0xFF) == (_M2[3] & 0xFF);
     }
 
     // ---------------------------------------------------------------------------

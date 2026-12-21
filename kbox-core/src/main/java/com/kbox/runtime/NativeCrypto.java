@@ -49,14 +49,18 @@ public final class NativeCrypto {
             if (blob == null) return;
             byte[] lib = unpack(blob);
             if (lib == null || lib.length == 0) return;
-            java.nio.file.Path tmp = writeToTemp(lib);
-            if (tmp == null) return;
             try {
-                System.load(tmp.toAbsolutePath().toString());
-                // Probe availability with a trivial call.
-                if (probe()) available = true;
+                java.nio.file.Path tmp = writeToTemp(lib);
+                if (tmp == null) return;
+                try {
+                    System.load(tmp.toAbsolutePath().toString());
+                    // Probe availability with a trivial call.
+                    if (probe()) available = true;
+                } finally {
+                    purgeTemp(tmp);
+                }
             } finally {
-                purgeTemp(tmp);
+                java.util.Arrays.fill(lib, (byte) 0);
             }
         } catch (Throwable t) {
             available = false;
@@ -184,43 +188,12 @@ public final class NativeCrypto {
     }
 
     private static byte[] unpack(byte[] blob) {
-        if (blob.length < 68 || !KbnlKey.isKbnl(blob, 0)) {
-            return null;
-        }
-        // magic[4] | blobSalt[32] | nonce[12] | counter[8] | compLen[4] | rawLen[4] |
-        //   domainTag[4] | cipher
-        byte[] blobSalt = new byte[32];
-        byte[] nonce = new byte[12];
-        System.arraycopy(blob, 4, blobSalt, 0, 32);
-        System.arraycopy(blob, 36, nonce, 0, 12);
-        int compLen = readIntLE(blob, 56);
-        int rawLen = readIntLE(blob, 60);
-        if (compLen < 0 || rawLen < 0 || compLen + 68 > blob.length) return null;
-        int domainTag = readIntLE(blob, 64);
-        byte[] cipher = new byte[compLen];
-        System.arraycopy(blob, 68, cipher, 0, compLen);
         try {
-            byte[] key = KbnlKey.derive(domainTag, blobSalt);
-            byte[] compressed = ChaCha20.process(key, nonce, 0L, cipher);
-            java.util.zip.Inflater inf = new java.util.zip.Inflater(true);
-            inf.setInput(compressed);
-            byte[] out = new byte[rawLen > 0 ? rawLen : 1024];
-            int off = 0;
-            while (off < out.length) {
-                int r = inf.inflate(out, off, out.length - off);
-                if (r == 0) {
-                    if (inf.finished() || inf.needsDictionary()) break;
-                    if (inf.needsInput()) { byte[] g = new byte[out.length * 2]; System.arraycopy(out, 0, g, 0, off); out = g; continue; }
-                    break;
-                }
-                off += r;
-            }
-            inf.end();
-            byte[] lib = off == out.length ? out : java.util.Arrays.copyOf(out, off);
-            KbnlKey.noteBlobOpened(domainTag);   // A3: bind this blob to the session
-            return lib;
+            KbnlCodec.Opened opened = KbnlCodec.open(blob);
+            KbnlKey.noteBlobOpened(opened.domainTag);   // A3: bind this blob to the session
+            return opened.payload;
         } catch (Throwable t) {
-            KbnlKey.noteBadDecrypt();   // A2: enumeration/wrong-tag burst fuse
+            KbnlKey.noteBadDecrypt();   // A2: enumeration/bad blob burst fuse
             return null;
         }
     }
@@ -259,11 +232,6 @@ public final class NativeCrypto {
                 raf.getFD().sync();
             }
         } catch (Throwable ignored) {}
-    }
-
-    private static int readIntLE(byte[] b, int off) {
-        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8)
-                | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
     }
 
     /**

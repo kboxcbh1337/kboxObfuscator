@@ -4,6 +4,7 @@ import com.kbox.core.analysis.ClassGraph;
 import com.kbox.core.config.FileSelector;
 import com.kbox.core.config.ProtectionConfig;
 import com.kbox.core.log.KBoxLog;
+import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
@@ -17,10 +18,13 @@ import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.LocalVariableAnnotationNode;
+import org.objectweb.asm.tree.LocalVariableNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TableSwitchInsnNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 
@@ -265,6 +269,14 @@ public final class ControlFlowObfuscator {
         ml.add(new InsnNode(Opcodes.ICONST_5));
         ml.add(new InsnNode(Opcodes.ISHL));
         ml.add(new InsnNode(Opcodes.IXOR));
+        // CFG gate selector must never be zero: guard identityHashCode()==0.
+        ml.add(new InsnNode(Opcodes.DUP));
+        LabelNode nonzero = new LabelNode();
+        ml.add(new JumpInsnNode(Opcodes.IFNE, nonzero));
+        ml.add(new InsnNode(Opcodes.POP));
+        ml.add(new InsnNode(Opcodes.ICONST_1));
+        ml.add(new InsnNode(Opcodes.IRETURN));
+        ml.add(nonzero);
         ml.add(new InsnNode(Opcodes.IRETURN));
         cn.methods.add(mix);
 
@@ -343,9 +355,7 @@ public final class ControlFlowObfuscator {
         // snapshot cost (a deep clone per method) and the validation cost (a
         // full COMPUTE_FRAMES serialization) entirely — on large jars the vast
         // majority of classes/methods fail eligibility and were paying both.
-        Map<MethodNode, InsnList> originalInsns = new HashMap<>();
-        Map<MethodNode, Integer> originalMaxLocals = new HashMap<>();
-        Map<MethodNode, Integer> originalMaxStack = new HashMap<>();
+        Map<MethodNode, MethodSnapshot> originalInsns = new HashMap<>();
         boolean mutated = false;
 
         for (MethodNode mn : methods) {
@@ -378,7 +388,7 @@ public final class ControlFlowObfuscator {
                 // layout and produce an "Operand stack underflow" VerifyError.
                 // Here we substitute on the clean original body only.
                 if (!isCtor && cfg.getControlFlowStrength() >= 2) {
-                    snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                    snapshotIfNeeded(mn, originalInsns);
                     int n = substituteIAddMba(mn, cfg.getControlFlowStrength(), crng);
                     substitutedThisClass += n;
                     if (n > 0) mutated = true;
@@ -394,19 +404,12 @@ public final class ControlFlowObfuscator {
                 // net stack-neutral and inserted only at stack-producer points.
                 //
                 // VMP-guard: methods targeted by the VMP engine are NOT
-                // flattened. VMP injection (pipeline stage 9) translates the
-                // method AFTER control-flow obfuscation, and the flattened
-                // dispatcher (a LOOKUPSWITCH state machine over id^mask) is
-                // legal JVM, so translate() CAN consume it. But a full-strength
-                // flatten multiplies the instruction count and introduces a
-                // run-time dispatcher that the VMP translator must re-encode —
-                // increasing the risk of a stack/register spill mismatch that
-                // silently produces wrong VMP bytecode. To guarantee flatten
-                // never corrupts VMP output, VMP targets keep their original
-                // (pre-flatten) body and receive only the stack-neutral opaque
-                // predicates below. Opaque predicates are verifier-safe (balanced
-                // stack) and are what VMP re-encodes, exactly as designed.
+                // flattened by the legacy stack flattener. NextGen20261220
+                // enables the CFG-graph dispatcher for those methods when
+                // cfgGraphDispatcher=true, so VMP captures an already
+                // CFG-transformed, verifier-checked body.
                 boolean flattened = false;
+                boolean dispatched = false;
                 boolean isVmpTarget = cfg.isEnableVmp()
                         && cfg.getVmpMethods()
                                 .contains(com.kbox.core.config.ProtectionConfig
@@ -417,7 +420,7 @@ public final class ControlFlowObfuscator {
                 // gains nothing from a dispatcher. This selects genuine business
                 // methods (the classic "EPL" bandwidth) and bounds the switch size.
                 if (!isCtor && !isVmpTarget && inFlattenWindow(mn)) {
-                    snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                    snapshotIfNeeded(mn, originalInsns);
                     flattened = Flattener.flatten(mn, cfg.getControlFlowStrength(), cn.name);
                     if (flattened) {
                         methodsFlattened++;
@@ -434,33 +437,65 @@ public final class ControlFlowObfuscator {
                 // dispatch table and the default thrower). VMP targets are
                 // excluded as well — the native translator assumes the
                 // original reducible body shape.
-                if (!isCtor && !isVmpTarget && !flattened && !isJnicTarget) {
+                if (!isCtor && (!isVmpTarget || cfg.isCfgGraphDispatcher()) && !flattened && !isJnicTarget) {
                     int st = cfg.getControlFlowStrength();
+                    // NextGen1219 CFG-level pass: dual-arm block split with
+                    // real new blocks/edges. Runs after flattening.
+                    if (cfg.isCfgGraphDispatcher() && st >= 2) {
+                        snapshotIfNeeded(mn, originalInsns);
+                        int nClone = com.kbox.core.cfg.CfgObfuscator.cloneGatedBlocks(
+                                mn, crng, Math.max(1, Math.min(3, st - 1)), SEED);
+                        if (nClone > 0) mutated = true;
+                    }
                     if (st >= 3) {
-                        snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                        snapshotIfNeeded(mn, originalInsns);
                         int n = injectCrossJumps(mn, crng);
                         substitutedThisClass += n;
                         if (n > 0) mutated = true;
                     }
                     if (st >= 2) {
-                        snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                        snapshotIfNeeded(mn, originalInsns);
                         int n = injectIrreducibleEdges(mn);
                         substitutedThisClass += n;
                         if (n > 0) mutated = true;
                         // Pseudo exception edges need handler-free methods and
                         // would make ExceptionJumpObfuscator skip the method.
                         if (!cfg.isExceptionJumpObf()) {
-                            snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                            snapshotIfNeeded(mn, originalInsns);
                             n = injectFakeExceptionEdges(mn);
                             substitutedThisClass += n;
                             if (n > 0) mutated = true;
                         }
                     }
                     if (st >= 3) {
-                        snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                        snapshotIfNeeded(mn, originalInsns);
                         int n = deformFrames(mn, crng);
                         substitutedThisClass += n;
                         if (n > 0) mutated = true;
+                    }
+                    // Whole-method witnessed-state dispatcher is the primary
+                    // NextGen1219 structural rewrite. Branch threading is the
+                    // fallback for methods outside the dispatcher's bounded
+                    // block/stack shape; it is deliberately not layered after a
+                    // successful dispatcher because its LOOKUPSWITCH would make
+                    // the two CFG transforms re-interpret each other's blocks.
+                    if (cfg.isCfgGraphDispatcher() && st >= 2 && !dispatched && !isVmpTarget) {
+                        snapshotIfNeeded(mn, originalInsns);
+                        if (com.kbox.core.cfg.CfgGraphDispatcher.rewrite(
+                                mn, crng, com.kbox.core.cfg.CfgGraphDispatcher.MAX_BLOCKS)) {
+                            dispatched = true;
+                            methodsFlattened++;
+                            mutated = true;
+                        } else {
+                            try {
+                                int nThread = com.kbox.core.cfg.CfgObfuscator.threadBranches(
+                                        mn, crng, Math.max(2, st * 6));
+                                if (nThread > 0) mutated = true;
+                            } catch (RuntimeException ignored) {
+                                KBoxLog.warn(TAG, "CFG branch threading skipped for " + cn.name
+                                        + "." + mn.name + ": " + ignored.getMessage());
+                            }
+                        }
                     }
                 }
                 // 条目 39: switch-key encryption (strength >= 2) — remap every
@@ -474,18 +509,19 @@ public final class ControlFlowObfuscator {
                 // substituted/rewritten by anything downstream.
                 if (!isJnicTarget) {
                     if (cfg.getControlFlowStrength() >= 2) {
-                        snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                        snapshotIfNeeded(mn, originalInsns);
                         int n = encryptSwitches(mn, crng);
                         substitutedThisClass += n;
                         if (n > 0) mutated = true;
                     }
                     if (cfg.getControlFlowStrength() >= 3) {
-                        snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                        snapshotIfNeeded(mn, originalInsns);
                         int n = encryptLoopCounters(mn, crng);
                         substitutedThisClass += n;
                         if (n > 0) mutated = true;
                     }
                 }
+
                 // KBX-CF-05: convert a few straight-line updates into a REAL
                 // two-armed branch where BOTH arms contain live code (the same
                 // update written in two different but equivalent encodings).
@@ -495,20 +531,22 @@ public final class ControlFlowObfuscator {
                 // delete the dead edge in one pass. Here neither arm can be
                 // dropped: removing either changes the program unless the
                 // analyser first proves both arms equivalent.
-                if (!isCtor && !isVmpTarget && !isJnicTarget
+                if (!dispatched && !isCtor && !isVmpTarget && !isJnicTarget
                         && cfg.getControlFlowStrength() >= 2) {
-                    snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
+                    snapshotIfNeeded(mn, originalInsns);
                     int nLive = injectLiveOpaqueBranches(mn, crng);
                     substitutedThisClass += nLive;
                     if (nLive > 0) mutated = true;
                 }
-                snapshotIfNeeded(mn, originalInsns, originalMaxLocals, originalMaxStack);
-                injectOpaquePredicates(mn, isCtor ? 1 : cfg.getControlFlowStrength(), cn.name, cfg.getControlFlowStrength(), crng);
-                if (predicatesInserted > predBefore) mutated = true;
+                if (!dispatched) {
+                    snapshotIfNeeded(mn, originalInsns);
+                    injectOpaquePredicates(mn, isCtor ? 1 : cfg.getControlFlowStrength(), cn.name, cfg.getControlFlowStrength(), crng);
+                    if (predicatesInserted > predBefore) mutated = true;
+                }
                 cfLog("    << " + cn.name + "." + mn.name + mn.desc
                         + " insn=" + insnCount
                         + (isCtor ? " [ctor: pred-only]" : "")
-                        + (flattened ? " [FLATTENED]" : (!isCtor ? " [skip-flat]" : "")));
+                        + (dispatched ? " [WITNESS-DISPATCH]" : (flattened ? " [FLATTENED]" : (!isCtor ? " [skip-flat]" : ""))));
             } catch (Exception e) {
                 KBoxLog.warn(TAG, "CF obfuscation failed for " + cn.name + "." + mn.name
                         + mn.desc + ": " + e.getMessage());
@@ -526,94 +564,180 @@ public final class ControlFlowObfuscator {
         // transforms for this class and keep the original bytecode.
         // (Skipped entirely when nothing was mutated: no frames went stale.)
         if (mutated && !validateClassForComputeFrames(cn)) {
-            for (Map.Entry<MethodNode, InsnList> e : originalInsns.entrySet()) {
-                MethodNode mn = e.getKey();
-                mn.instructions = e.getValue();
-                mn.maxLocals = originalMaxLocals.get(mn);
-                mn.maxStack = originalMaxStack.get(mn);
+            for (Map.Entry<MethodNode, MethodSnapshot> e : originalInsns.entrySet()) {
+                restoreMethod(e.getKey(), e.getValue());
             }
             cfLog("  << " + cn.name + " [CF-rollback: COMPUTE_FRAMES failed, "
                     + methodCount + " methods reverted to original]");
         }
     }
 
-    /** Deep-clones {@code mn}'s instruction list into the rollback snapshots
-     *  unless it was already snapshotted (lazy snapshot — see obfuscateClass). */
-    private void snapshotIfNeeded(MethodNode mn,
-                                  Map<MethodNode, InsnList> originalInsns,
-                                  Map<MethodNode, Integer> originalMaxLocals,
-                                  Map<MethodNode, Integer> originalMaxStack) {
-        if (originalInsns.containsKey(mn)) return;
-        originalInsns.put(mn, cloneInstructions(mn.instructions));
-        originalMaxLocals.put(mn, mn.maxLocals);
-        originalMaxStack.put(mn, mn.maxStack);
-    }
-
-    /** True when the method's real (non-label/frame/line) instruction count is
-     *  inside the S6 flattener EPL window [flattenerMinInsns, flattenerMaxInsns].
-     *  Escapes the precision blow-up of over-flattened huge switches while still
-     *  selecting genuine business methods. */
-    private boolean inFlattenWindow(MethodNode mn) {
-        int minIns = cfg.getFlattenerMinInsns();
-        int maxIns = cfg.getFlattenerMaxInsns();
-        int n = 0;
-        for (AbstractInsnNode ins = mn.instructions.getFirst(); ins != null; ins = ins.getNext()) {
-            if (ins.getOpcode() >= 0) n++; // skip labels(-1)/frames/line-numbers
-            if (n > maxIns) return false;  // early out once past the upper bound
-        }
-        return n >= minIns;
-    }
-
     /**
-     * Deep-clones an instruction list, correctly remapping LabelNode and
-     * FrameNode references.  This is critical for the snapshot / rollback
-     * mechanism: without label remapping, the restored instructions would
-     * reference stale LabelNode instances that no longer exist in the method.
+     * Immutable rollback image for one method. The instruction list and all
+     * label-based metadata (exception table, local-variable table and local
+     * variable annotations) are cloned together with one label remapping so a
+     * rolled-back method is internally consistent and passes JVM verification.
      */
-    private InsnList cloneInstructions(InsnList src) {
-        Map<LabelNode, LabelNode> labelMap = new HashMap<>();
-        // Pass 1: populate the label map.  Forward-jump targets may appear
-        // AFTER the jump instruction, so we must map every LabelNode first.
-        for (AbstractInsnNode insn = src.getFirst(); insn != null; insn = insn.getNext()) {
-            if (insn instanceof LabelNode) {
-                labelMap.put((LabelNode) insn, new LabelNode());
+    private static final class MethodSnapshot {
+        final InsnList instructions;
+        final int maxLocals;
+        final int maxStack;
+        final List<TryCatchBlockNode> tryCatchBlocks;
+        final List<LocalVariableNode> localVariables;
+        final List<LocalVariableAnnotationNode> visibleLocalVariableAnnotations;
+        final List<LocalVariableAnnotationNode> invisibleLocalVariableAnnotations;
+        final List<org.objectweb.asm.tree.TypeAnnotationNode> visibleTypeAnnotations;
+        final List<org.objectweb.asm.tree.TypeAnnotationNode> invisibleTypeAnnotations;
+
+        MethodSnapshot(InsnList instructions, int maxLocals, int maxStack,
+                       List<TryCatchBlockNode> tryCatchBlocks,
+                       List<LocalVariableNode> localVariables,
+                       List<LocalVariableAnnotationNode> visibleLocalVariableAnnotations,
+                       List<LocalVariableAnnotationNode> invisibleLocalVariableAnnotations,
+                       List<org.objectweb.asm.tree.TypeAnnotationNode> visibleTypeAnnotations,
+                       List<org.objectweb.asm.tree.TypeAnnotationNode> invisibleTypeAnnotations) {
+            this.instructions = instructions;
+            this.maxLocals = maxLocals;
+            this.maxStack = maxStack;
+            this.tryCatchBlocks = tryCatchBlocks;
+            this.localVariables = localVariables;
+            this.visibleLocalVariableAnnotations = visibleLocalVariableAnnotations;
+            this.invisibleLocalVariableAnnotations = invisibleLocalVariableAnnotations;
+            this.visibleTypeAnnotations = visibleTypeAnnotations;
+            this.invisibleTypeAnnotations = invisibleTypeAnnotations;
+        }
+    }
+
+    /** Clones all label-based metadata into a snapshot using the label map. */
+    private void snapshotIfNeeded(MethodNode mn, Map<MethodNode, MethodSnapshot> snapshots) {
+        if (snapshots.containsKey(mn)) return;
+        Map<LabelNode, LabelNode> labelMap = new HashMap<LabelNode, LabelNode>();
+        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn instanceof LabelNode) labelMap.put((LabelNode) insn, new LabelNode());
+        }
+        InsnList clonedInsns = new InsnList();
+        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            clonedInsns.add(insn.clone(labelMap));
+        }
+        List<TryCatchBlockNode> tryCatch = new ArrayList<TryCatchBlockNode>();
+        if (mn.tryCatchBlocks != null) {
+            for (TryCatchBlockNode t : mn.tryCatchBlocks) {
+                LabelNode start = labelMap.get(t.start), end = labelMap.get(t.end), handler = labelMap.get(t.handler);
+                TryCatchBlockNode copy = new TryCatchBlockNode(
+                        start != null ? start : t.start,
+                        end != null ? end : t.end,
+                        handler != null ? handler : t.handler,
+                        t.type);
+                copy.visibleTypeAnnotations = cloneTypeAnnotations(t.visibleTypeAnnotations);
+                copy.invisibleTypeAnnotations = cloneTypeAnnotations(t.invisibleTypeAnnotations);
+                tryCatch.add(copy);
             }
         }
-        // Pass 2: clone with the fully-populated label map.
-        InsnList dst = new InsnList();
-        for (AbstractInsnNode insn = src.getFirst(); insn != null; insn = insn.getNext()) {
-            dst.add(insn.clone(labelMap));
+        List<LocalVariableNode> locals = new ArrayList<LocalVariableNode>();
+        if (mn.localVariables != null) {
+            for (LocalVariableNode v : mn.localVariables) {
+                LabelNode start = labelMap.get(v.start), end = labelMap.get(v.end);
+                locals.add(new LocalVariableNode(v.name, v.desc, v.signature,
+                        start != null ? start : v.start,
+                        end != null ? end : v.end, v.index));
+            }
+        }
+        snapshots.put(mn, new MethodSnapshot(
+                clonedInsns, mn.maxLocals, mn.maxStack, tryCatch, locals,
+                cloneLocalVariableAnnotations(mn.visibleLocalVariableAnnotations, labelMap),
+                cloneLocalVariableAnnotations(mn.invisibleLocalVariableAnnotations, labelMap),
+                cloneTypeAnnotations(mn.visibleTypeAnnotations),
+                cloneTypeAnnotations(mn.invisibleTypeAnnotations)));
+    }
+
+    private static void restoreMethod(MethodNode mn, MethodSnapshot s) {
+        mn.instructions = s.instructions;
+        mn.maxLocals = s.maxLocals;
+        mn.maxStack = s.maxStack;
+        mn.tryCatchBlocks = s.tryCatchBlocks;
+        mn.localVariables = s.localVariables;
+        mn.visibleLocalVariableAnnotations = s.visibleLocalVariableAnnotations;
+        mn.invisibleLocalVariableAnnotations = s.invisibleLocalVariableAnnotations;
+        mn.visibleTypeAnnotations = s.visibleTypeAnnotations;
+        mn.invisibleTypeAnnotations = s.invisibleTypeAnnotations;
+    }
+
+    /** True when the method's real instruction count lies in the configured
+     * flattener instruction window. */
+    private boolean inFlattenWindow(MethodNode mn) {
+        int min = cfg.getFlattenerMinInsns();
+        int max = cfg.getFlattenerMaxInsns();
+        int n = 0;
+        for (AbstractInsnNode i = mn.instructions.getFirst(); i != null; i = i.getNext()) {
+            if (i.getOpcode() >= 0 && ++n > max) return false;
+        }
+        return n >= min;
+    }
+
+    private static List<org.objectweb.asm.tree.TypeAnnotationNode> cloneTypeAnnotations(
+            List<org.objectweb.asm.tree.TypeAnnotationNode> src) {
+        if (src == null) return null;
+        List<org.objectweb.asm.tree.TypeAnnotationNode> dst =
+                new ArrayList<org.objectweb.asm.tree.TypeAnnotationNode>(src.size());
+        for (org.objectweb.asm.tree.TypeAnnotationNode a : src) {
+            org.objectweb.asm.tree.TypeAnnotationNode c =
+                    new org.objectweb.asm.tree.TypeAnnotationNode(a.typeRef, a.typePath, a.desc);
+            if (a.values != null) c.values = new ArrayList<Object>(a.values);
+            dst.add(c);
         }
         return dst;
     }
 
+    private static List<LocalVariableAnnotationNode> cloneLocalVariableAnnotations(
+            List<LocalVariableAnnotationNode> src, Map<LabelNode, LabelNode> labelMap) {
+        if (src == null) return null;
+        List<LocalVariableAnnotationNode> dst = new ArrayList<LocalVariableAnnotationNode>(src.size());
+        for (LocalVariableAnnotationNode a : src) {
+            LabelNode[] starts = new LabelNode[a.start.size()];
+            LabelNode[] ends = new LabelNode[a.end.size()];
+            for (int i = 0; i < starts.length; i++) {
+                LabelNode mapped = labelMap.get(a.start.get(i));
+                starts[i] = mapped != null ? mapped : a.start.get(i);
+            }
+            for (int i = 0; i < ends.length; i++) {
+                LabelNode mapped = labelMap.get(a.end.get(i));
+                ends[i] = mapped != null ? mapped : a.end.get(i);
+            }
+            int[] indices = new int[a.index.size()];
+            for (int i = 0; i < indices.length; i++) indices[i] = a.index.get(i);
+            LocalVariableAnnotationNode c = new LocalVariableAnnotationNode(
+                    a.typeRef, a.typePath, starts, ends, indices, a.desc);
+            if (a.values != null) c.values = new ArrayList<Object>(a.values);
+            dst.add(c);
+        }
+        return dst;
+    }
     /**
-     * Tries to serialize the class with {@link ClassWriter#COMPUTE_FRAMES}.
-     * Returns {@code true} if serialization succeeds without exceptions,
-     * meaning all StackMapTable frames can be correctly computed.
-     *
-     * <p>Before serialization, existing {@link FrameNode} instances are
-     * stripped from every method so that COMPUTE_FRAMES re-derives them
-     * from scratch.  This catches cases where the CF transforms produced
-     * instructions whose frame information is inconsistent or missing.
+     * Tries to serialize an isolated copy of the class with
+     * {@link ClassWriter#COMPUTE_FRAMES}. The live class tree is never modified:
+     * stripping FrameNode instances from it previously destroyed the original
+     * StackMapTable metadata of methods that were not transformed and could not
+     * be restored by the per-method rollback snapshots.
      */
     private boolean validateClassForComputeFrames(ClassNode cn) {
-        // Strip all FrameNode instances so COMPUTE_FRAMES computes fresh frames.
-        for (MethodNode mn : cn.methods) {
-            if (mn.instructions == null || mn.instructions.size() == 0) continue;
-            Iterator<AbstractInsnNode> it = mn.instructions.iterator();
-            while (it.hasNext()) {
-                if (it.next() instanceof FrameNode) it.remove();
-            }
-        }
+        if (forceValidationFailure) return false;
         try {
+            ClassWriter snapshotWriter = new ClassWriter(0);
+            cn.accept(snapshotWriter);
+            ClassNode copy = new ClassNode();
+            new ClassReader(snapshotWriter.toByteArray()).accept(copy, 0);
+            for (MethodNode mn : copy.methods) {
+                if (mn.instructions == null || mn.instructions.size() == 0) continue;
+                Iterator<AbstractInsnNode> it = mn.instructions.iterator();
+                while (it.hasNext()) {
+                    if (it.next() instanceof FrameNode) it.remove();
+                }
+            }
             // CF-03: graph-aware writer. The default getCommonSuperClass loads
             // types via the system classloader, so a branch join of two in-jar
             // types (`Object o = flag ? new A() : new B()`) threw and rolled
-            // back the WHOLE class — the classic silent mass-no-protection
-            // path. Resolve in-graph types from the ClassGraph instead and
-            // only fall back to reflection for out-of-graph (JDK) types,
-            // mirroring the Packager's writer.
+            // back the WHOLE class. Resolve in-graph types from the ClassGraph
+            // instead and only fall back to reflection for out-of-graph types.
             ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
                 @Override
                 protected String getCommonSuperClass(String type1, String type2) {
@@ -640,15 +764,27 @@ public final class ControlFlowObfuscator {
                     }
                 }
             };
-            cn.accept(cw);
+            copy.accept(cw);
             cw.toByteArray();
             return true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             cfLog("    [CF-validate] COMPUTE_FRAMES failed for " + cn.name
                     + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
             return false;
         }
     }
+
+    /**
+     * Test-only hook: forces the next class validation to fail. Used by the
+     * rollback regression test to exercise the real transaction path without
+     * depending on an ASM version's analyzer quirks. Not exposed through CLI,
+     * Maven, GUI or configuration.
+     */
+    static void forceValidationFailureForTest(boolean enabled) {
+        forceValidationFailure = enabled;
+    }
+
+    private static volatile boolean forceValidationFailure = false;
 
     /**
      * Inserts {@code count} opaque predicates at pseudo-random points in the
@@ -1748,3 +1884,4 @@ public final class ControlFlowObfuscator {
         return l;
     }
 }
+

@@ -48,6 +48,7 @@ public final class VmpTranslator {
     public static final class UnsupportedOpcodeException extends RuntimeException {
         public final int opcode;
         public UnsupportedOpcodeException(int op) { super("Unsupported opcode: " + op); this.opcode = op; }
+        public UnsupportedOpcodeException(int op, String detail) { super("Unsupported opcode: " + detail); this.opcode = op; }
     }
 
     /** Result of a successful translation. */
@@ -60,6 +61,10 @@ public final class VmpTranslator {
         public final int[][] exceptions; // [start,end,handler,catchTypeCp]
         /** ASM {@link Type#getSort()} of the method's return descriptor (BOOLEAN/BYTE/CHAR/SHORT/INT/...). */
         public final int retSort;
+        /** NextGen1219 ISA tag: 1 for V1, 2 for the fixed-record V2 ISA. */
+        public final int isaVersion;
+        /** Physical register count for register-machine ISA v3; legacy ISAs use maxLocals + maxStack. */
+        public final int registerCount;
         public Result(byte[] code, Object[] cpRaw, int maxLocals, int maxStack,
                       int argCount, int[][] exceptions) {
             this(code, cpRaw, maxLocals, maxStack, argCount, exceptions,
@@ -67,10 +72,22 @@ public final class VmpTranslator {
         }
         public Result(byte[] code, Object[] cpRaw, int maxLocals, int maxStack,
                       int argCount, int[][] exceptions, int retSort) {
+            this(code, cpRaw, maxLocals, maxStack, argCount, exceptions, retSort, 1);
+        }
+        public Result(byte[] code, Object[] cpRaw, int maxLocals, int maxStack,
+                      int argCount, int[][] exceptions, int retSort, int isaVersion) {
+            this(code, cpRaw, maxLocals, maxStack, argCount, exceptions, retSort, isaVersion,
+                    maxLocals + maxStack);
+        }
+        public Result(byte[] code, Object[] cpRaw, int maxLocals, int maxStack,
+                      int argCount, int[][] exceptions, int retSort, int isaVersion,
+                      int registerCount) {
             this.code = code; this.cpRaw = cpRaw;
             this.maxLocals = maxLocals; this.maxStack = maxStack;
             this.argCount = argCount; this.exceptions = exceptions;
             this.retSort = retSort;
+            this.isaVersion = isaVersion;
+            this.registerCount = registerCount;
         }
     }
 
@@ -99,6 +116,18 @@ public final class VmpTranslator {
      * construction, with no post-pass fix-up required.
      */
     public static Result translate(MethodNode mn, int interleaveStrength) {
+        // NextGen1219: switches and 1-2 dimensional MULTIANEWARRAY are lowered
+        // onto the existing VMP ISA first, so the interpreter matrix (Java and
+        // native) does not need new opcodes. Anything the lowering refuses
+        // (3+ dimensions, absurd switch key spans) propagates as
+        // UnsupportedOpcodeException and the caller keeps the original body.
+        if (VmpLowering.needsLowering(mn)) {
+            try {
+                mn = VmpLowering.lowerV1(mn);
+            } catch (VmpLowering.Unsupported ex) {
+                throw new UnsupportedOpcodeException(-1, ex.getMessage());
+            }
+        }
         ConstantPool cp = new ConstantPool();
         // 1. Pre-scan: assign offsets to labels so we can emit them as ints.
         Map<LabelNode, Integer> labelPc = new HashMap<>();
@@ -545,3 +574,4 @@ public final class VmpTranslator {
         Object[] toArray() { return items.toArray(); }
     }
 }
+

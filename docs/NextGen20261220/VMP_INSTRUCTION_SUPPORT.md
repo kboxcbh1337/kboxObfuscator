@@ -1,0 +1,7 @@
+# NextGen20261220 — VMP INSTRUCTION SUPPORT
+
+Supported by VMP V3 registers/stack model: constants, locals/stores, stack moves, integer/long/float/double arithmetic and conversions, comparison/branch/return, fields, static/virtual/interface calls, **non-constructor `INVOKESPECIAL`**, arrays, casts/instance checks, switch lowering and 1–2D multi-array lowering.
+
+- Non-constructor `INVOKESPECIAL`: `super.method(...)` and `Interface.super.method(...)` are translated with an explicit special-call opcode. The interpreter binds a `MethodHandles.Lookup` created by the stub's own class and executes `Lookup.findSpecial(owner, name, type, caller)`, preserving non-virtual dispatch and package/module authority. The caller lookup is bound from the transformed class, not from the interpreter's class.
+- Rejected/fallback: constructors (`<init>`) and class initializers (`<clinit>`), native/abstract bodies, unsupported `NEW` paths, `INVOKEDYNAMIC`, 3+ dimensional multi-arrays, malformed/unsupported frames. Constructor `INVOKESPECIAL` remains explicitly rejected because it requires uninitialized-object semantics. Rejections are recorded with method key and opcode/index where available.
+- Verification evidence: `VmpTranslatorV3InvokeSpecialTest` compiles the `super.base` and `Interface.super.d` fixtures, transforms them into V3 stubs, loads them through a custom class loader, and checks exact outputs for `super` and default-interface calls.

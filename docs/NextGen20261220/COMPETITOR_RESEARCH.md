@@ -1,0 +1,3 @@
+# NextGen20261220 — Competitor & Technology Research
+
+Publicly documented patterns reviewed: ProGuard/R8 rule-based retention, Tigress semantic virtualization and opaque predicates, LLVM/GraalVM IR + closed-world analysis, CFR/FernFlower and ASM/Soot/WALA evaluation tooling. Commercial products such as DashO/ZKM/VMProtect/Themida/Allatori are treated as documented capability references only; no closed-source implementation was copied. Selection favors verifiable bytecode transforms, explicit applicability gates, differential execution and honest capability reporting over unverifiable “strongest” claims.

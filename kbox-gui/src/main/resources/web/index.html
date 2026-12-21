@@ -3,7 +3,27 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>KBox Obfuscator NextGen</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<style>
+:root{--font-ui:"Inter","Noto Sans SC","Segoe UI","Microsoft YaHei",system-ui,sans-serif;--font-display:"Space Grotesk","Inter","Microsoft YaHei",system-ui,sans-serif;}
+body{font-family:var(--font-ui);}
+.logo h1,.sec-title,.btn-run{font-family:var(--font-display);}
+</style>
+<script>
+(function loadOnlineFont(){
+  var done=false;
+  function fallback(){ if(done)return; done=true; document.documentElement.dataset.font="system"; }
+  var timer=setTimeout(fallback,1500);
+  var link=document.createElement('link');
+  link.rel='stylesheet';
+  link.href='https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Space+Grotesk:wght@600;700&display=swap';
+  link.onload=function(){ if(done)return; clearTimeout(timer); done=true; document.documentElement.dataset.font="online"; };
+  link.onerror=function(){ clearTimeout(timer); fallback(); };
+  document.head.appendChild(link);
+})();
+</script>
+<title>KBox Obfuscator NextGen20261220 · Pump Technology Studio</title>
 <style>
 /* ============================================================
    KBox — HTML UI（白绿 / 黑绿 双主题 · 灵动动画）
@@ -12,6 +32,7 @@
   --bg-0:#070c08; --bg-1:#0b130d;
   --panel:rgba(17,26,19,.82);
   --panel-2:rgba(24,36,27,.9);
+  --surface-2:rgba(24,36,27,.9);
   --border:rgba(74,222,128,.16);
   --border-strong:rgba(74,222,128,.38);
   --text:#e9f6ed; --text-dim:#8fb39c; --text-faint:#5d7a68;
@@ -26,6 +47,7 @@ html[data-theme="light"]{
   --bg-0:#f2faf4; --bg-1:#e6f5ea;
   --panel:rgba(255,255,255,.88);
   --panel-2:rgba(255,255,255,.96);
+  --surface-2:rgba(255,255,255,.96);
   --border:rgba(22,163,74,.18);
   --border-strong:rgba(22,163,74,.45);
   --text:#10251a; --text-dim:#3f6a52; --text-faint:#6d917e;
@@ -38,7 +60,7 @@ html[data-theme="light"]{
 *{margin:0;padding:0;box-sizing:border-box}
 html,body{height:100%}
 body{
-  font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  font-family:var(--font-ui);
   color:var(--text);
   background:linear-gradient(160deg,var(--bg-0),var(--bg-1));
   min-height:100vh;overflow-x:hidden;
@@ -212,6 +234,10 @@ textarea:focus{border-color:var(--green-2);box-shadow:0 0 0 3px var(--glow)}
 .prod-btn.active{background:color-mix(in srgb,var(--green-3) 22%,transparent);color:var(--green-2);
   box-shadow:0 0 18px color-mix(in srgb,var(--green-3) 26%,transparent)}
 footer{text-align:center;color:var(--text-faint);font-size:11.5px;margin-top:26px;letter-spacing:.06em}
+.pump-grid{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.report-pre{margin:0;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--code-bg);color:var(--text);font:12px/1.55 "JetBrains Mono","Cascadia Mono",Consolas,monospace;white-space:pre-wrap;max-height:260px;overflow:auto}
+.logo h1{letter-spacing:.01em}
+.sec-title{letter-spacing:.02em}
 @media(max-width:720px){.file-row{flex-direction:column;align-items:stretch}.file-row label{width:auto}}
 </style>
 </head>
@@ -228,7 +254,7 @@ footer{text-align:center;color:var(--text-faint);font-size:11.5px;margin-top:26p
         <svg viewBox="0 0 24 24"><path d="M12 1l8.5 4.5v5.7c0 5.4-3.7 10.4-8.5 11.8-4.8-1.4-8.5-6.4-8.5-11.8V5.5L12 1z"/><path fill="#4ade80" d="M8.5 12.4l2.4 2.4 4.6-4.8-1.5-1.4-3.1 3.3-1-1z"/></svg>
       </div>
       <div>
-        <h1>KBox Obfuscator NextGen</h1>
+        <h1>KBox Obfuscator NextGen20261220</h1>
         <p>JVM 字节码混淆 · VMP 虚拟化 · JNIC 原生化</p>
       </div>
     </div>
@@ -286,7 +312,32 @@ footer{text-align:center;color:var(--text-faint);font-size:11.5px;margin-top:26p
         </label>
       </div>
     </div>
+    <div class="sec-title" style="margin-top:20px"><span class="dot"></span>泵科技 NextGen20261220 <small>14 TECH · REAL TRANSFORMS · EVIDENCE FIRST</small></div>
+    <div class="file-row" style="margin-bottom:12px">
+      <label class="toggle" style="border:1px solid var(--border-strong);background:color-mix(in srgb,var(--green-3) 10%,transparent)">
+        <input type="checkbox" id="pumpEnabled" onchange="togglePump(this.checked)">
+        <span class="sw"></span>
+        <span class="lbl">启用泵科技增强层<span class="sub">独立开/关；每项均有适用性判断、验证与边界记录</span></span>
+      </label>
+    </div>
+    <div class="grid pump-grid">
+      <label class="toggle"><input type="checkbox" id="pumpSpt"><span class="sw"></span><span class="lbl">SPT 2.0<span class="sub">深层语义多态</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpDft"><span class="sw"></span><span class="lbl">DFT 2.0<span class="sub">数据流拓扑</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpTsc"><span class="sw"></span><span class="lbl">TSC 2.0<span class="sub">类型语义多态</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpOsc"><span class="sw"></span><span class="lbl">OSC 2.0<span class="sub">对象状态</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpCrc"><span class="sw"></span><span class="lbl">CRC 2.0<span class="sub">调用关系</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpEoc"><span class="sw"></span><span class="lbl">EOC 2.0<span class="sub">异常语义</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpMsc"><span class="sw"></span><span class="lbl">MSC 2.0<span class="sub">元数据语义</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpMse"><span class="sw"></span><span class="lbl">MSE 2.0<span class="sub">多版本演化</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpCgo"><span class="sw"></span><span class="lbl">CGO<span class="sub">跨层图联合</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpSce"><span class="sw"></span><span class="lbl">SCE<span class="sub">语义等价验证</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpPgm"><span class="sw"></span><span class="lbl">PGM<span class="sub">策略生成</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpSra"><span class="sw"></span><span class="lbl">SRA<span class="sub">结构恢复抗性</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpAcf"><span class="sw"></span><span class="lbl">ACF<span class="sub">自适应兼容</span></span></label>
+      <label class="toggle"><input type="checkbox" id="pumpBdi"><span class="sw"></span><span class="lbl">BDI<span class="sub">构建差异智能</span></span></label>
+    </div>
     <div class="grid">
+      <label class="toggle"><input type="checkbox" id="cfgGraph" checked><span class="sw"></span><span class="lbl">CFG 图级调度<span class="sub">基本块重排 + 边调度 + 验证</span></span></label>
       <label class="toggle"><input type="checkbox" id="rename" checked><span class="sw"></span><span class="lbl">标识符重命名<span class="sub">类 / 方法 / 字段</span></span></label>
       <label class="toggle"><input type="checkbox" id="strings" checked><span class="sw"></span><span class="lbl">字符串加密<span class="sub">AES-256-CTR + KBNL 密钥域</span></span></label>
       <label class="toggle"><input type="checkbox" id="scatter"><span class="sw"></span><span class="lbl">字符串分散<span class="sub">内联解密 · 摊薄统计特征</span></span></label>
@@ -414,8 +465,17 @@ footer{text-align:center;color:var(--text-faint);font-size:11.5px;margin-top:26p
     </div>
 
     <div class="summary" id="summary"></div>
-    <div class="err-box" id="errBox"></div>
   </section>
+<section class="card" id="reportCard" style="margin-top:16px;display:none">
+  <div class="sec-title"><span class="dot"></span>构建报告 <small>REAL BUILD EVIDENCE</small></div>
+  <div class="grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+    <div class="field"><label>保护报告</label><pre id="reportText" class="report-pre"></pre></div>
+    <div class="field"><label>VMP 覆盖率</label><pre id="vmpCov" class="report-pre"></pre></div>
+    <div class="field"><label>JNIC 覆盖率</label><pre id="jnicCov" class="report-pre"></pre></div>
+  </div>
+  <pre id="pumpReport" class="report-pre" style="margin-top:12px;max-height:360px"></pre>
+</section>
+    <div class="err-box" id="errBox"></div>
   </div><!-- /pageObf -->
 
   <!-- ============ kboXShield（独立 PE 保护） ============ -->
@@ -493,7 +553,7 @@ footer{text-align:center;color:var(--text-faint);font-size:11.5px;margin-top:26p
     </section>
   </div><!-- /pageShield -->
 
-  <footer>KBox Obfuscator NextGen</footer>
+  <footer>KBox Obfuscator NextGen20261220 · Next-Generation JVM Software Protection Platform</footer>
 </div>
 
 <script>
@@ -508,6 +568,12 @@ $('themeBtn').addEventListener('click',()=>{
   applyTheme(cur==='dark'?'light':'dark');
 });
 try{const saved=localStorage.getItem('kbox-theme');if(saved)applyTheme(saved);}catch(e){}
+
+/* ---------- 泵科技总开关 ---------- */
+function togglePump(on){
+  ['pumpSpt','pumpDft','pumpTsc','pumpOsc','pumpCrc','pumpEoc','pumpMsc','pumpMse',
+   'pumpCgo','pumpSce','pumpPgm','pumpSra','pumpAcf','pumpBdi'].forEach(id=>{if($(id))$(id).disabled=!on;});
+}
 
 /* ---------- 涟漪 ---------- */
 document.addEventListener('click',e=>{
@@ -578,6 +644,13 @@ async function poll(){
       $('errBox').textContent=(j.error||'');
       $('errBox').classList.add('show');
     }
+    if(j.reportText||j.vmpCoverage||j.jnicCoverage||j.pumpReport){
+      $('reportCard').style.display='block';
+      $('reportText').textContent=j.reportText||'';
+      $('vmpCov').textContent=j.vmpCoverage||'';
+      $('jnicCov').textContent=j.jnicCoverage||'';
+      $('pumpReport').textContent=j.pumpReport||'';
+    }
     setUi(j.status);
     if(j.status==='running')pollTimer=setTimeout(poll,250);   // 250ms 快速同步进度
   }catch(err){pollTimer=setTimeout(poll,800);}
@@ -590,11 +663,12 @@ const MAX_SELECTS={'cfStrength':3,'strStrength':3,'antiDec':3,'nativeShell':3,'b
   'selfWipeSections':3,'processHeartbeat':3,'honeypotPe':3,'oneTimeSemantic':3,'lineageChain':3,
   'selfRefAuth':3,'multiRep':3,'polyGold':3,'signalPoison':3,'buildSigBind':3,
   'sedVx':2,'mbaRewrite':3};
-const MAX_CHECKED=['rename','strings','scatter','cf','classEnc','vmp','jnic','resources','kotlin',
+const MAX_CHECKED=['rename','strings','scatter','cf','classEnc','vmp','jnic','resources','kotlin','cfgGraph',
   'antiDebug','vmpSelfCheck','integrity','exJump','nativeAntiHook','bfLoader','bfShield','bfvm',
   'whiteboxStrings','obfConstants','vmpNative','autoAdaptMc','reflectionGate','jnicEpl',
   'hideCallGraph','fakeDebugInfo','methodInlineExtract','eraseAnnotations','nullGuard',
-  'vmpProtectRuntime','silentShield','protectNativeLibs','jnicFull','vmpFull'];
+  'vmpProtectRuntime','silentShield','protectNativeLibs','jnicFull','vmpFull',
+  'pumpEnabled','pumpSpt','pumpDft','pumpTsc','pumpOsc','pumpCrc','pumpEoc','pumpMsc','pumpMse','pumpCgo','pumpSce','pumpPgm','pumpSra','pumpAcf','pumpBdi'];
 const DEFAULT_SELECTS={'cfStrength':2,'strStrength':3,'antiDec':0,'nativeShell':3,'bfShieldLevel':3,
   'typeConfusion':0,'mbaConstants':0,'opaqueStateMachine':0,'honeypot':0,'methodSplit':0,
   'sentinelInterleave':0,'blobMockFill':0,'stackFrameRedirect':0,'entropyTimeAnchor':0,
@@ -621,6 +695,12 @@ async function protect(){
   const body={
     input:inV,output:outV,config:$('cfgField').value.trim(),cc:$('ccField').value.trim(),
     scope:$('scopeSel').value,
+    cfgGraph:$('cfgGraph').checked,
+    pumpEnabled:$('pumpEnabled').checked,pumpStrict:true,
+    pumpSpt:$('pumpSpt').checked,pumpDft:$('pumpDft').checked,pumpTsc:$('pumpTsc').checked,pumpOsc:$('pumpOsc').checked,
+    pumpCrc:$('pumpCrc').checked,pumpEoc:$('pumpEoc').checked,pumpMsc:$('pumpMsc').checked,pumpMse:$('pumpMse').checked,
+    pumpCgo:$('pumpCgo').checked,pumpSce:$('pumpSce').checked,pumpPgm:$('pumpPgm').checked,pumpSra:$('pumpSra').checked,
+    pumpAcf:$('pumpAcf').checked,pumpBdi:$('pumpBdi').checked,
     allMax:$('allMax').checked,
     rename:$('rename').checked,strings:$('strings').checked,scatter:$('scatter').checked,
     cf:$('cf').checked,classEnc:$('classEnc').checked,vmp:$('vmp').checked,jnic:$('jnic').checked,
@@ -663,6 +743,7 @@ async function protect(){
 }
 function flash(msg){const s=$('summary');s.textContent='⚠ '+msg;s.classList.add('show');setTimeout(()=>s.classList.remove('show'),2600);}
 function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+if($('pumpEnabled')) togglePump($('pumpEnabled').checked);
 $('runBtn').addEventListener('click',protect);
 
 /* ---------- 产品切换：kboxObf / kboXShield ---------- */

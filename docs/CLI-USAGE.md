@@ -1,13 +1,13 @@
 # KBox Obfuscator NextGen CLI
 
-This guide describes the CLI in release `NextGen20261115` (Maven version `3.0.6`). Use `--help` for the flags supported by the JAR you are running.
+This guide describes the CLI in release `NextGen20261220` (Maven version `NextGen20261220`). Use `--help` for the flags supported by the JAR you are running.
 
 ## Protect a JAR
 
 The CLI accepts ordinary JARs and Spring Boot fat JARs. A config file is optional:
 
 ```powershell
-java -jar kbox-obfuscator-nextgen-3.0.6.jar `
+java -jar kbox-obfuscator-nextgen-NextGen20261220.jar `
   --input app.jar `
   --output app-protected.jar `
   --config protection.conf
@@ -20,7 +20,7 @@ Without an explicit config, identifier renaming, string encryption, control-flow
 `--scope` accepts `ALL`, `SELECTIVE`, or `EXCLUDE`. Repeat `--include` and `--exclude` to provide slash-separated class patterns. `**` matches across package segments and `*` matches within a package. For example:
 
 ```powershell
-java -jar kbox-obfuscator-nextgen-3.0.6.jar -i app.jar -o out.jar `
+java -jar kbox-obfuscator-nextgen-NextGen20261220.jar -i app.jar -o out.jar `
   --scope SELECTIVE `
   --include com/example/service/** `
   --exclude com/example/service/api/*
@@ -43,9 +43,9 @@ These paths have different runtime and compatibility requirements. Enabling more
 ## Other commands
 
 ```text
-java -jar kbox-obfuscator-nextgen-3.0.6.jar --help
-java -jar kbox-obfuscator-nextgen-3.0.6.jar --list-presets
-java -jar kbox-obfuscator-nextgen-3.0.6.jar --gui
+java -jar kbox-obfuscator-nextgen-NextGen20261220.jar --help
+java -jar kbox-obfuscator-nextgen-NextGen20261220.jar --list-presets
+java -jar kbox-obfuscator-nextgen-NextGen20261220.jar --gui
 ```
 
 `--gui` opens the browser-based local protection interface. The build requires JDK 17; modules targeting Java 8 do not establish that every option or protected application is compatible with every Java 8 runtime.

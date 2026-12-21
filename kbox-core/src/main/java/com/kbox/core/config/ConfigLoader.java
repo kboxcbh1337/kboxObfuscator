@@ -143,6 +143,8 @@ public final class ConfigLoader {
             case "enableBfvm": cfg.setEnableBfvm(bool(val)); break;
             case "enableOtp": cfg.setEnableOtp(bool(val)); break;
             case "vmpInterleave": cfg.setVmpInterleave(Integer.parseInt(val)); break;
+            case "vmpIsa": cfg.setVmpIsa(Integer.parseInt(val)); break;
+            case "jnicIsa": cfg.setJnicIsa(Integer.parseInt(val)); break;
             case "brainfuckShield": cfg.setBrainfuckShield(bool(val)); break;
             case "brainfuckShieldLevel": cfg.setBrainfuckShieldLevel(Integer.parseInt(val)); break;
             case "reflectionGate": cfg.setReflectionGate(bool(val)); break;
@@ -249,6 +251,28 @@ public final class ConfigLoader {
             case "modernStackAdapt": cfg.setModernStackAdapt(bool(val)); break;
             case "adaptabilityReport": cfg.setAdaptabilityReport(val); break;
             case "controlFlowStrength": cfg.setControlFlowStrength(Integer.parseInt(val)); break;
+            case "cfgGraphDispatcher": case "pumpTechnology.cfg.graphDispatcher": cfg.setCfgGraphDispatcher(bool(val)); break;
+            // NextGen20261220 pump-technology namespace (all default-off).
+            case "pumpTechnology.enabled": cfg.setPumpEnabled(bool(val)); break;
+            case "pumpTechnology.version": /* informational; version is fixed */ break;
+            case "pumpTechnology.compatibility.strictMode": cfg.setPumpStrictMode(bool(val)); break;
+            case "pumpTechnology.compatibility.rejectUnsafeTransformations": cfg.setPumpStrictMode(bool(val)); break;
+            case "pumpTechnology.semantic.spt": cfg.setPumpSpt(bool(val)); break;
+            case "pumpTechnology.semantic.dft": cfg.setPumpDft(bool(val)); break;
+            case "pumpTechnology.semantic.tsc": cfg.setPumpTsc(bool(val)); break;
+            case "pumpTechnology.object.osc": cfg.setPumpOsc(bool(val)); break;
+            case "pumpTechnology.structure.crc": cfg.setPumpCrc(bool(val)); break;
+            case "pumpTechnology.structure.eoc": cfg.setPumpEoc(bool(val)); break;
+            case "pumpTechnology.structure.cgo": cfg.setPumpCgo(bool(val)); break;
+            case "pumpTechnology.metadata.msc": cfg.setPumpMsc(bool(val)); break;
+            case "pumpTechnology.evolution.mse": cfg.setPumpMse(bool(val)); break;
+            case "pumpTechnology.evolution.pgm": cfg.setPumpPgm(bool(val)); break;
+            case "pumpTechnology.evolution.bdi": cfg.setPumpBdi(bool(val)); break;
+            case "pumpTechnology.verification.sce": cfg.setPumpSce(bool(val)); break;
+            case "pumpTechnology.verification.differentialTesting": cfg.setPumpSce(bool(val)); break;
+            case "pumpTechnology.assessment.sra": cfg.setPumpSra(bool(val)); break;
+            case "pumpTechnology.compatibilityEngine.acf": cfg.setPumpAcf(bool(val)); break;
+            case "pumpTechnology.reportDir": cfg.setPumpReportDir(val); break;
             case "flattenerMinInsns": case "flattenerMin": cfg.setFlattenerMinInsns(Integer.parseInt(val)); break;
             case "flattenerMaxInsns": case "flattenerMax": cfg.setFlattenerMaxInsns(Integer.parseInt(val)); break;
             case "stringEncryptionStrength": cfg.setStringEncryptionStrength(Integer.parseInt(val)); break;

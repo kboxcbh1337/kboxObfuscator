@@ -18,6 +18,9 @@ import com.kbox.core.resource.ResourceNameObfuscator;
 import com.kbox.core.stringenc.StringEncryptor;
 import com.kbox.core.vmp.VmpMethodInjector;
 import com.kbox.core.vmp.VmpTranslator;
+import com.kbox.core.vmp.VmpTranslatorV2;
+import com.kbox.core.vmp.VmpTranslatorV3;
+import com.kbox.core.vmp.VmpOpV3;
 import com.kbox.kx.KxModule;
 import com.kbox.kx.config.KxConfig;
 import org.objectweb.asm.tree.ClassNode;
@@ -71,6 +74,9 @@ public final class ProtectionPipeline {
     // Computed per-build in the constructor; see countStages().
     private final int totalStages;
 
+    /** NextGen20261220: per-build report shared with helper stages (single build at a time). */
+    private com.kbox.core.report.ProtectionReport report;
+
     private final Path inputJar;
     private final Path outputJar;
     private final ProtectionConfig cfg;
@@ -91,7 +97,7 @@ public final class ProtectionPipeline {
      * complete) count 23; every conditional stage adds one when enabled.
      */
     private static int countStages(ProtectionConfig cfg) {
-        int n = 23;
+        int n = 24;
         if (cfg.isBrainfuckLoader()) n++;
         if (cfg.isAutoAdaptMinecraft()) n++;
         if (cfg.isSilentShield()) n++;
@@ -99,7 +105,10 @@ public final class ProtectionPipeline {
         if (cfg.isStripLogs() || cfg.isStripKotlinIntrinsics()
                 || !cfg.getStripCalls().isEmpty()) n++;
         if (cfg.isOptimize()) n++;
+        // Byte[] literal encryption is gated on encryptStrings (a separate
+        // stage site), so the denominator must count it too.
         if (cfg.isEncryptStrings()) n++;
+        // (null-guard is unconditional and already in the base count.)
         if (cfg.getOpaqueStateMachine() > 0) n++;
         if (cfg.getMbaConstants() > 0) n++;
         if (cfg.getMbaRewrite() > 0) n++;
@@ -117,6 +126,7 @@ public final class ProtectionPipeline {
         if (cfg.isEnableOtp()) n++;
         if (cfg.isProtectNativeLibs()) n++;
         if (cfg.isKryptonXEnabled()) n++;
+        if (cfg.isPumpEnabled()) n++;
         if (cfg.getMappingFile() != null && !cfg.getMappingFile().isEmpty()) n++;
         return n;
     }
@@ -177,8 +187,15 @@ public final class ProtectionPipeline {
         //    natives per class via NativeLoader.registerNatives0(Class).
 
         long startMs = System.currentTimeMillis();
+        com.kbox.core.report.ProtectionReport report = new com.kbox.core.report.ProtectionReport();
+        this.report = report;
+        // NextGen1219: record EVERY announced stage (duration + status) without
+        // hand-listing them; a pass added later is covered automatically.
+        com.kbox.core.report.StageRecorder recorder =
+                new com.kbox.core.report.StageRecorder(report).install();
+        try {
         KBoxLog.info(TAG, "========================================================");
-        KBoxLog.info(TAG, "KBox Obfuscator NextGen — JVM application protection");
+        KBoxLog.info(TAG, "KBox Obfuscator NextGen20261220 — JVM application protection");
         KBoxLog.info(TAG, "========================================================");
         KBoxLog.info(TAG, "Input jar:  " + inputJar);
         KBoxLog.info(TAG, "Output jar: " + outputJar);
@@ -211,6 +228,9 @@ public final class ProtectionPipeline {
         int totalResources = graph.getResources().size();
         KBoxLog.progress(100, "Loaded " + totalClasses + " classes, "
                 + totalResources + " resources (" + analyzeMs + "ms)");
+
+        report.metric("classes", totalClasses)
+                .metric("resources", totalResources);
         KBoxLog.info(TAG, "  Classes: " + totalClasses);
 
         // P2-9: explicit entry point (--main-class / mainClass=). It overrides the
@@ -651,7 +671,10 @@ public final class ProtectionPipeline {
         // Must run BEFORE JNIC so the obfuscated Java is what gets translated
         // to C. Also runs before VMP so VMP-dispatched code is already obscured.
         KBoxLog.stage(++stage, totalStages, "Control-flow obfuscation");
+        long tCf = System.currentTimeMillis();
         new ControlFlowObfuscator(graph, cfg).obfuscate();
+        report.metric("controlFlow.strength", cfg.getControlFlowStrength())
+                .metric("controlFlow.ms", System.currentTimeMillis() - tCf);
 
         // ---- Stage 6a: S2 opaque state-machine fake branches (kboxDedeobfShieldV1) ----
         // Inflates the CFG with constant-outcome chained-state guards + dead poison
@@ -731,6 +754,23 @@ public final class ProtectionPipeline {
         if (cfg.getMbaRewrite() > 0) {
             KBoxLog.stage(++stage, totalStages, "Run-time MBA rewrite");
             new com.kbox.core.obfu.MbaRewriteObfuscator(graph, cfg).apply();
+        }
+
+        // ---- Stage 6h3: NextGen20261220 pump technology enhancement layer ----
+        // Runs on the post-CFG/pre-rename graph so every real rewrite is visible
+        // to VMP/JNIC selection and to final COMPUTE_FRAMES validation.
+        if (cfg.isPumpEnabled()) {
+            KBoxLog.stage(++stage, totalStages, "NextGen20261220 pump technology");
+            com.kbox.core.pump.PumpTechnologyEngine.Result pump =
+                    com.kbox.core.pump.PumpTechnologyEngine.run(graph, cfg, workDir);
+            report.metric("pump.enabled", "true")
+                    .metric("pump.entries", pump.entries.size())
+                    .metric("pump.changes", pump.hasChanges() ? 1 : 0);
+            // SPT/DFT rewrite body mutations above are frame-sensitive; mark all
+            // touched classes so packaging recomputes StackMapTable.
+            for (ClassNode cn : graph.getClasses().values()) {
+                if (!cfg.isExcludedFromControlFlow(cn.name)) graph.markCfModified(cn.name);
+            }
         }
 
         // ---- Stage 6i: S4 honeypot bait (kboxDedeobfShieldV1 static decoys) ----
@@ -890,6 +930,9 @@ public final class ProtectionPipeline {
                     KBoxLog.warn(TAG, "    " + e.getKey() + " -> " + e.getValue());
                 }
             }
+            // NextGen1219: per-run JNIC coverage report (configured/translated/failed
+            // plus reasons), written next to the build like vmp-coverage.txt.
+            writeJnicCoverageReport(workDir, jnicResult);
         }
 
         // ---- Stage 10b: Native crypto (master-key derivation layer) ----
@@ -897,6 +940,7 @@ public final class ProtectionPipeline {
         // product master key is derived off the Java heap. This is not hardware binding.
         // Purely additive:
         // a null result simply means the runtime uses the byte-identical Java HKDF.
+        KBoxLog.stage(++stage, totalStages, "Native crypto layer");
         byte[] nativeCryptoBlob = com.kbox.core.jnic.NativeCryptoBuilder.build(workDir, cfg);
         if (nativeCryptoBlob == null) {
             KBoxLog.info(TAG, "  Native crypto layer inactive (Java HKDF fallback)");
@@ -945,6 +989,8 @@ public final class ProtectionPipeline {
             KBoxLog.info(TAG, "  Mode: " + (cfg.isEncryptStrings() ? "centralized XOR/AES" : "disabled"));
             new StringEncryptor(graph, cfg).encrypt();
         }
+        report.metric("strings.strength", cfg.getStringEncryptionStrength())
+                .metric("strings.mode", cfg.isEncryptStrings() ? "on" : "off");
 
         // ---- Stage 8b: Reflection gate (Phase2-L6b) ----
         // Wraps every Class.forName(String) call site with an FNV-1a allowlist check
@@ -1165,14 +1211,31 @@ public final class ProtectionPipeline {
             com.kbox.core.name.MappingWriter.write(mapping, cfg, resMapping);
         }
 
-        // ---- Stage 15: Done ----
+        report.metric("output", outputJar.toString());
+
+
+        // Announce the terminal stage BEFORE the report: the declared
+        // denominator includes it, so comparing earlier always looks like drift.
+        // ---- Done ----
         KBoxLog.stage(++stage, totalStages, "Complete");
+        recorder.close();
+        com.kbox.core.report.StagePlanCheck.record(report, totalStages, recorder.announcedCount());
+        writeProtectionReport(workDir, report);
         long totalMs = System.currentTimeMillis() - startMs;
         KBoxLog.info(TAG, "========================================================");
         KBoxLog.info(TAG, "Protection complete in " + (totalMs / 1000.0) + "s");
         KBoxLog.info(TAG, "Output: " + outputJar);
         KBoxLog.info(TAG, "========================================================");
         KBoxLog.complete("Done in " + (totalMs / 1000.0) + "s — " + totalClasses + " classes protected");
+        } catch (Throwable buildFailure) {
+            // NextGen1219: an aborted build still reports the stage that died.
+            recorder.stageFailed(buildFailure);
+            recorder.close();
+            writeProtectionReport(workDir, report);
+            throw buildFailure;
+        } finally {
+            recorder.close();
+        }
     }
 
     /**
@@ -1327,7 +1390,7 @@ public final class ProtectionPipeline {
     private void injectVmp(ClassGraph graph) {
         // BrainfuckShield（二次虚拟化）: 每构建随机 buildSalt + 强度。buildSalt 内嵌于
         // 磁带 header，运行期从 header 读回，无需任何跨进程共享的稳定键；方言由
-        // 每方法 K + buildSalt 派生，故方法间/构建间全异。
+        // 每方法 K + buildSalt 派生，故方法间/构建间全异。BrainfuckShield 只适配 ISA v1。
         int bfLevel = cfg.isBrainfuckShield() ? Math.max(1, cfg.getBrainfuckShieldLevel()) : 0;
         int bfBuildSalt = bfLevel > 0
                 ? com.kbox.core.brainfuckshield.BfMethodInjector.newBuildSalt() : 0;
@@ -1335,16 +1398,13 @@ public final class ProtectionPipeline {
         com.kbox.core.vmp.VmpCoverageReport coverage =
                 new com.kbox.core.vmp.VmpCoverageReport();
         Map<String, VmpTranslator.Result> perMethod = new HashMap<>();
-        // Recompute total after dropping methods whose owner class is excluded
-        // from VMP, so progress reaches 100% instead of stalling.
+        int vmpIsa = cfg.getVmpIsa();
         int total = 0;
         for (String key : cfg.getVmpMethods()) {
             int hash = key.indexOf('#');
             String owner = hash > 0 ? key.substring(0, hash) : key;
             if (cfg.isExcludedFromVmp(owner)) { coverage.addExcluded(); continue; }
             ClassNode ownerNode = graph.getClasses().get(owner);
-            // Interfaces / annotation types cannot host VMP's mutable state fields
-            // (interface fields must be public static final) — see VmpMethodInjector.
             if (ownerNode != null
                     && (ownerNode.access & (0x0200 /* INTERFACE */ | 0x2000 /* ANNOTATION */)) != 0) {
                 coverage.addExcluded();
@@ -1354,18 +1414,11 @@ public final class ProtectionPipeline {
         }
         coverage.setConfigured(total);
         int idx = 0;
-        KBoxLog.info(TAG, "  VMP methods to find: " + total
+        KBoxLog.info(TAG, "  VMP methods to find: " + total + " (ISA v" + vmpIsa + ")"
                 + " keys: " + new ArrayList<>(cfg.getVmpMethods()));
         for (Map.Entry<String, ClassNode> e : graph.getClasses().entrySet()) {
             ClassNode cn = e.getValue();
-            // Honor the VMP exclusion lists even for explicitly configured
-            // vmpMethod entries: a class listed in vmpExcludePrefix (or the shared
-            // nativeExcludePrefix) is never virtualized.
             if (cfg.isExcludedFromVmp(cn.name)) continue;
-            // Interfaces and annotation types are skipped: their fields must be
-            // public static final, so injecting the private static `$vmp_*` state
-            // produces ClassFormatError: Illegal field modifiers ... : 0xA at load
-            // (seen on com/formdev/flatlaf/FlatSystemProperties).
             if ((cn.access & (0x0200 /* INTERFACE */ | 0x2000 /* ANNOTATION */)) != 0) continue;
             for (MethodNode mn : (List<MethodNode>) cn.methods) {
                 String key = ProtectionConfig.memberKey(cn.name, mn.name, mn.desc);
@@ -1374,25 +1427,93 @@ public final class ProtectionPipeline {
                     KBoxLog.debug(TAG, "  VMP MATCH: " + key + " -> " + cn.name + "." + mn.name + mn.desc);
                 }
                 if (!isVmp) continue;
+
+                if (vmpIsa == 2) {
+                    // V2 has an independent fixed-record container and interpreter;
+                    // legacy V1 post-passes must never run on V2 code.
+                    if (bfLevel > 0) {
+                        coverage.addUnsupported(key, "BrainfuckShield is only compatible with VMP ISA 1");
+                        KBoxLog.warn("vmp", "V2 VMP rejected for " + key + ": BrainfuckShield requires ISA 1");
+                        continue;
+                    }
+                    String ineligible = v2Ineligible(mn);
+                    if (ineligible != null) {
+                        coverage.addUnsupported(key, ineligible);
+                        KBoxLog.warn("vmp", "Method not V2 VMP-supported: " + key + " (" + ineligible + ")");
+                        continue;
+                    }
+                    try {
+                        VmpTranslator.Result r = VmpTranslatorV2.translate(mn, cfg.getVmpInterleave());
+                        if (r.isaVersion != 2) {
+                            throw new IllegalStateException("VmpTranslatorV2 returned ISA " + r.isaVersion);
+                        }
+                        perMethod.put(cn.name + "#" + mn.name + "#" + mn.desc, r);
+                        idx++;
+                        KBoxLog.progress(100 * idx / Math.max(total, 1),
+                                "Translated V2 " + idx + "/" + total + ": " + key);
+                    } catch (Exception ex) {
+                        String reason = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                        KBoxLog.warn("vmp", "VMP V2 translate failed for " + key + ": " + reason);
+                        coverage.addFailed(key, reason);
+                    }
+                    continue;
+                }
+
+                if (vmpIsa == 3) {
+                    // V3 is an independent register-machine ISA. Legacy V1 post-passes
+                    // and BrainfuckShield are intentionally not applied to its container.
+                    if (bfLevel > 0) {
+                        coverage.addUnsupported(key, "BrainfuckShield is only compatible with VMP ISA 1");
+                        KBoxLog.warn("vmp", "V3 VMP rejected for " + key + ": BrainfuckShield requires ISA 1");
+                        continue;
+                    }
+                    String ineligible = v3Ineligible(mn);
+                    if (ineligible != null) {
+                        coverage.addUnsupported(key, ineligible);
+                        KBoxLog.warn("vmp", "Method not V3 VMP-supported: " + key + " (" + ineligible + ")");
+                        continue;
+                    }
+                    try {
+                        VmpTranslator.Result r = VmpTranslatorV3.translate(cn.name, mn, cfg.getVmpInterleave());
+                        if (r.isaVersion != VmpOpV3.VERSION) {
+                            throw new IllegalStateException("VmpTranslatorV3 returned ISA " + r.isaVersion);
+                        }
+                        int expectedRegisters = r.maxLocals + r.maxStack + VmpTranslatorV3.SCRATCH_REGISTERS;
+                        if (r.registerCount != expectedRegisters) {
+                            throw new IllegalStateException("V3 register frame mismatch: " + r.registerCount
+                                    + " != " + expectedRegisters);
+                        }
+                        perMethod.put(cn.name + "#" + mn.name + "#" + mn.desc, r);
+                        idx++;
+                        KBoxLog.progress(100 * idx / Math.max(total, 1),
+                                "Translated V3 " + idx + "/" + total + ": " + key);
+                    } catch (Exception ex) {
+                        if (System.getProperty("kbox.debug.v3") != null) ex.printStackTrace();
+                        String reason = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                        KBoxLog.warn("vmp", "VMP V3 translate failed for " + key + ": " + reason);
+                        coverage.addFailed(key, reason);
+                    }
+                    continue;
+                }
+
+                if (vmpIsa != 1) {
+                    coverage.addUnsupported(key, "unsupported vmpIsa " + vmpIsa);
+                    continue;
+                }
+
                 if (!VmpTranslator.isSupported(mn)) {
                     KBoxLog.warn("vmp", "Method not VMP-supported: " + key + " (falling back)");
-                    coverage.addUnsupported(key);
+                    coverage.addUnsupported(key, "instruction outside V1 ISA support matrix");
                     continue;
                 }
                 try {
                     VmpTranslator.Result r = VmpTranslator.translate(mn, cfg.getVmpInterleave());
 
-                    // Apply post-translation obfuscation passes (dead-branch injection).
-                    // The pipeline is gated on obfuscateControlFlow and only applies the
-                    // stack-safe bogus pass; flatten/substitute are disabled because they
-                    // corrupt VMP bytecode (see VmpPassPipeline.apply javadoc).
                     try {
                         com.kbox.core.vmp.VmpPassPipeline.Result passes =
                                 com.kbox.core.vmp.VmpPassPipeline.apply(
                                         r.code, r.exceptions, cfg.isObfuscateControlFlow());
 
-                        // A verifier warning is not a commit decision. Keep the original
-                        // translation on DISPROVED or UNKNOWN, including handler changes.
                         passes = com.kbox.core.vmp.VmpPassPipeline.verifyOrOriginal(
                                 r.code, r.exceptions, passes);
                         if (passes.rolledBack) {
@@ -1401,15 +1522,12 @@ public final class ProtectionPipeline {
                                     + passes.verification.status + " - " + passes.verification.detail);
                         }
 
-                        // Rebuild the result with the transformed code. The bogus pass adds
-                        // dead-branch instructions, so recompute maxLocals from the
-                        // transformed code to keep the interpreter's locals[] allocation safe.
                         int newMaxLocals = com.kbox.core.vmp.VmpPassPipeline
                                 .computeMaxLocals(passes.code);
                         r = new VmpTranslator.Result(passes.code, r.cpRaw,
                                 Math.max(r.maxLocals, newMaxLocals),
                                 r.maxStack + (passes.code == r.code ? 0 : 1), r.argCount,
-                                passes.exceptions, r.retSort);
+                                passes.exceptions, r.retSort, 1);
                     } catch (Exception passEx) {
                         KBoxLog.warn("vmp", "VMP passes failed for " + key
                                 + ": " + passEx.getMessage() + " (using original code)");
@@ -1420,8 +1538,9 @@ public final class ProtectionPipeline {
                     KBoxLog.progress(100 * idx / Math.max(total, 1),
                             "Translated " + idx + "/" + total + ": " + key);
                 } catch (Exception ex) {
-                    KBoxLog.warn("vmp", "VMP translate failed for " + key + ": " + ex.getMessage());
-                    coverage.addFailed(key);
+                    String reason = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                    KBoxLog.warn("vmp", "VMP translate failed for " + key + ": " + reason);
+                    coverage.addFailed(key, reason);
                 }
             }
         }
@@ -1432,13 +1551,88 @@ public final class ProtectionPipeline {
         }
         for (Map.Entry<String, VmpTranslator.Result> e : translatedMethods.entrySet()) {
             if (injectedMethods.contains(e.getKey())) {
-                coverage.addInjected(e.getKey(), e.getValue().code.length);
+                coverage.addInjected(e.getKey(), e.getValue().code.length, e.getValue().isaVersion);
             } else {
-                coverage.addInjectionFailed(e.getKey());
+                coverage.addInjectionFailed(e.getKey(), "class-level injection failed or rolled back");
             }
         }
-        KBoxLog.info(TAG, "  VMP: " + injectedMethods.size() + " methods injected");
+        KBoxLog.info(TAG, "  VMP: " + injectedMethods.size() + " methods injected (ISA v" + vmpIsa + ")");
         coverage.write(workDir.resolve("vmp-coverage.txt").toString());
+        if (this.report != null) {
+            this.report.metric("vmp.injected", injectedMethods.size());
+            this.report.metric("vmp.configured", total);
+        }
+    }
+
+    private static String v3Ineligible(MethodNode mn) {
+        if (mn.name.equals("<init>") || mn.name.equals("<clinit>")) {
+            return "constructors and class initializers are not virtualized by V3";
+        }
+        if ((mn.access & (org.objectweb.asm.Opcodes.ACC_NATIVE | org.objectweb.asm.Opcodes.ACC_ABSTRACT)) != 0) {
+            return "native/abstract method has no Code attribute";
+        }
+        try {
+            return VmpTranslatorV3.ineligibilityReason(mn);
+        } catch (Throwable t) {
+            return "V3 support analysis failed: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+    }
+
+
+    private static String v2Ineligible(MethodNode mn) {
+        if (mn.name.equals("<init>") || mn.name.equals("<clinit>")) {
+            return "constructors and class initializers are not virtualized by V2";
+        }
+        if ((mn.access & (org.objectweb.asm.Opcodes.ACC_NATIVE | org.objectweb.asm.Opcodes.ACC_ABSTRACT)) != 0) {
+            return "native/abstract method has no Code attribute";
+        }
+        try {
+            if (!VmpTranslatorV2.isSupported(mn)) {
+                return "instruction outside V2 ISA support matrix";
+            }
+        } catch (Throwable t) {
+            return "V2 support analysis failed: " + t.getMessage();
+        }
+        return null;
+    }
+
+    /**
+     * NextGen1219: JNIC coverage report. Unlike the VMP report this lists every
+     * configured method with its outcome and, when translation failed, the exact
+     * reason string produced by the orchestrator. Never throws: a report failure
+     * must not abort an otherwise valid build.
+     */
+    /**
+     * NextGen1219: writes protection-report.txt / .json next to the build.
+     * I/O failure is logged but never aborts a valid build.
+     */
+    private static void writeProtectionReport(Path workDir,
+                                              com.kbox.core.report.ProtectionReport report) {
+        try {
+            Files.createDirectories(workDir);
+            Files.write(workDir.resolve("protection-report.txt"),
+                    report.renderText().getBytes(StandardCharsets.UTF_8));
+            Files.write(workDir.resolve("protection-report.json"),
+                    report.renderJson().getBytes(StandardCharsets.UTF_8));
+            KBoxLog.info(TAG, "  Protection report: " + workDir.resolve("protection-report.txt"));
+        } catch (IOException e) {
+            KBoxLog.warn(TAG, "  Could not write protection report: " + e.getMessage());
+        }
+    }
+
+    private static void writeJnicCoverageReport(Path workDir,
+                                                JnicOrchestrator.Result result) {
+        try {
+            Path p = workDir.resolve("jnic-coverage.txt");
+            Files.write(p, JnicOrchestrator.coverageReport(result)
+                    .getBytes(StandardCharsets.UTF_8));
+            int pct = result.configuredCount == 0 ? 0
+                    : (100 * result.translatedCount / result.configuredCount);
+            KBoxLog.info(TAG, "  JNIC coverage: " + result.translatedCount + "/"
+                    + result.configuredCount + " (" + pct + "%), report: " + p);
+        } catch (IOException e) {
+            KBoxLog.warn(TAG, "  Could not write JNIC coverage report: " + e.getMessage());
+        }
     }
 
     /**

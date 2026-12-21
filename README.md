@@ -6,18 +6,19 @@ KBox Obfuscator NextGen 是面向 JVM 程序的字节码混淆与保护工具，
 
 ## 下载与使用
 
-- [NextGen20261115 GitHub Release](https://github.com/kboxcbh1337/kboxObfuscator/releases/tag/NextGen20261115)
+- [NextGen20261220 GitHub Release](https://github.com/kboxcbh1337/kboxObfuscator/releases/tag/NextGen20261220)
 - [官方网站](https://kboxcbh1337.github.io/kboxobfuscator-website/)
 - [常用配置参考](docs/CONFIG.md)
 - [CLI 说明](docs/CLI-USAGE.md)
 - [架构说明](docs/ARCHITECTURE.md)
-- [VMP 评估报告](docs/reports/VMP-EVALUATION-NextGen20261115.md)
+- [NextGen20261220 完整报告](docs/NextGen20261220/MASTER_REPORT.md)
+- [历史 VMP 评估报告](docs/reports/VMP-EVALUATION-NextGen20261115.md)
 - [VMP 基准原始 CSV](docs/reports/vmp-benchmark-NextGen20261115.csv)
 
 CLI 示例：
 
 ```powershell
-java -jar kbox-obfuscator-nextgen-3.0.6.jar `
+java -jar kbox-obfuscator-nextgen-NextGen20261220.jar `
   --input app.jar `
   --output app-protected.jar `
   --config protection.conf
@@ -48,7 +49,7 @@ Windows 自包含 CLI 包可使用仓库构建脚本：
 .\build.ps1
 ```
 
-该脚本将输出 `dist/kbox-obfuscator-nextgen-3.0.6.jar`。构建依赖 Maven 本地仓库中的已声明 Java 依赖；它不会把测试样本或工作目录中的临时文件放入源码提交。
+该脚本将输出 `dist/kbox-obfuscator-nextgen-NextGen20261220.jar`。构建依赖 Maven 本地仓库中的已声明 Java 依赖；它不会把测试样本或工作目录中的临时文件放入源码提交。
 
 ## VMP 评估摘要
 
@@ -56,7 +57,7 @@ Windows 自包含 CLI 包可使用仓库构建脚本：
 
 解释器实现仍然共享：所有虚拟化方法使用 `VmpInterpreter` 的同一分派循环和同一组 opcode 语义 handler。不同方法获得不同映射，不等同于获得独立的解释器机器码或彼此异构的 VM 控制流结构。
 
-测试中的自动 lifting 样例只覆盖整数算术、局部变量、循环分支和返回值；它能在该子集内恢复与原方法一致的输入/输出行为。当前项目没有通用的自动 lifter，也没有对完整 VMP 指令集或任意应用做 lifting 成功率测试。虚拟化开销以本仓库基准脚本测得的结果为准，适用范围及机器信息见[报告](docs/reports/VMP-EVALUATION-NextGen20261115.md)和原始数据 CSV。
+测试中的自动 lifting 样例只覆盖整数算术、局部变量、循环分支和返回值；它能在该子集内恢复与原方法一致的输入/输出行为。当前项目没有通用的自动 lifter，也没有对完整 VMP 指令集或任意应用做 lifting 成功率测试。虚拟化开销以本仓库基准脚本测得的结果为准，适用范围及机器信息见[NextGen20261220 报告](docs/NextGen20261220/MASTER_REPORT.md)、[历史 VMP 评估报告](docs/reports/VMP-EVALUATION-NextGen20261115.md)和原始数据 CSV。
 
 ## 项目结构
 

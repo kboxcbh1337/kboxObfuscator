@@ -33,7 +33,7 @@ public final class ProtectorCli {
 
     public static void main(String[] args) {
         // Java 8..27 startup compatibility line + advisory (never aborts).
-        com.kbox.core.compat.JavaRuntime.logStartup("KBox Obfuscator NextGen");
+        com.kbox.core.compat.JavaRuntime.logStartup("KBox Obfuscator NextGen20261220");
         // 双击 / 无参数启动：默认打开桌面界面（命令行带参数才是指令操控）。
         if (args.length == 0) {
             launchGui(null, null, null, false);
@@ -592,7 +592,7 @@ public final class ProtectorCli {
     }
 
     private static void printHelp() {
-        System.out.println("KBox Obfuscator NextGen — JVM application protection and obfuscation");
+        System.out.println("KBox Obfuscator NextGen20261220 — JVM application protection and obfuscation");
         System.out.println("Usage: java -jar kbox-protector.jar --input <in.jar> --output <out.jar>");
         System.out.println("                                [--config kbox.conf] [--gui] [--verbose] [--debug-cf]");
         System.out.println("                                [--mc-preset NEOFORGE|FORGE|FABRIC|BUKKIT|MIXIN]");

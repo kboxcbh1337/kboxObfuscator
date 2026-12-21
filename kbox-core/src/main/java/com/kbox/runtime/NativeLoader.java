@@ -6,7 +6,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
-import java.util.zip.Inflater;
 
 /**
  * Runtime loader for the compressed+encrypted native library. The JNIC pipeline
@@ -56,15 +55,21 @@ public final class NativeLoader {
             throw new UnsatisfiedLinkError("KBox JNIC blob read failed: " + e);
         }
         byte[] lib = unpack(blob);
-        // In-memory mapping on Windows never writes the decrypted PE to disk;
-        // fall back to writeToTemp+System.load+purge when unavailable.
-        if (!mapInMemory(lib, "Java_com_kbox_runtime_NativeLoader_registerNatives0")) {
-            Path tmp = writeToTemp(lib);
-            try {
-                System.load(tmp.toAbsolutePath().toString());
-            } finally {
-                purgeTemp(tmp);
+        try {
+            // In-memory mapping on Windows never writes the decrypted PE to disk;
+            // fall back to writeToTemp+System.load+purge when unavailable.
+            if (!mapInMemory(lib, "Java_com_kbox_runtime_NativeLoader_registerNatives0")) {
+                Path tmp = writeToTemp(lib);
+                try {
+                    System.load(tmp.toAbsolutePath().toString());
+                } finally {
+                    purgeTemp(tmp);
+                }
             }
+        } finally {
+            // Plaintext PE is no longer needed once mapped/loaded: wipe the heap
+            // copy to shorten the Java-heap exposure window.
+            java.util.Arrays.fill(lib, (byte) 0);
         }
         _L2 = true;
         return true;
@@ -91,15 +96,19 @@ public final class NativeLoader {
             throw new UnsatisfiedLinkError("KBox VMP blob read failed: " + e);
         }
         byte[] lib = unpack(blob);
-        // In-memory mapping on Windows never writes the decrypted PE to disk;
-        // fall back to writeToTemp+System.load+purge when unavailable.
-        if (!mapInMemory(lib, "Java_com_kbox_runtime_NativeLoader_registerVmpNatives0")) {
-            Path tmp = writeToTemp(lib);
-            try {
-                System.load(tmp.toAbsolutePath().toString());
-            } finally {
-                purgeTemp(tmp);
+        try {
+            // In-memory mapping on Windows never writes the decrypted PE to disk;
+            // fall back to writeToTemp+System.load+purge when unavailable.
+            if (!mapInMemory(lib, "Java_com_kbox_runtime_NativeLoader_registerVmpNatives0")) {
+                Path tmp = writeToTemp(lib);
+                try {
+                    System.load(tmp.toAbsolutePath().toString());
+                } finally {
+                    purgeTemp(tmp);
+                }
             }
+        } finally {
+            java.util.Arrays.fill(lib, (byte) 0);
         }
         _L3 = true;
         return true;
@@ -162,11 +171,15 @@ public final class NativeLoader {
         }
         try {
             byte[] lib = unpack(blob);
-            Path tmp = writeToTemp(lib);
             try {
-                System.load(tmp.toAbsolutePath().toString());
+                Path tmp = writeToTemp(lib);
+                try {
+                    System.load(tmp.toAbsolutePath().toString());
+                } finally {
+                    purgeTemp(tmp);
+                }
             } finally {
-                purgeTemp(tmp);
+                java.util.Arrays.fill(lib, (byte) 0);
             }
             _NAT_LOADED.add(logicalPath);
             System.out.println("[KBOX-NATIVE] Loaded native lib: " + logicalPath);
@@ -243,6 +256,7 @@ public final class NativeLoader {
             throw new UnsatisfiedLinkError("KBox native blob read failed: " + e);
         }
         byte[] lib = unpack(blob);
+        try {
         Path tmp = writeToTemp(lib);
         try {
             System.load(tmp.toAbsolutePath().toString());
@@ -267,6 +281,9 @@ public final class NativeLoader {
             }
         } finally {
             purgeTemp(tmp);
+        }
+        } finally {
+            java.util.Arrays.fill(lib, (byte) 0);
         }
         _L1 = true;
         } catch (Throwable t) {
@@ -303,78 +320,22 @@ public final class NativeLoader {
      */
     public static native void registerVmpNatives0(Class<?> targetClass);
 
-    /** Decrypts (ChaCha20) + decompresses (Inflater) the packed blob.
-     *  The ChaCha20 key is NOT stored in the blob — it is derived at runtime
-     *  from a per-blob salt + the per-build random domain tag read from the
-     *  header + the per-build portable seed ({@link KbnlKey}), so the clean
-     *  32-byte key never rests in one place in the jar, and one interpreter's
-     *  key does not decrypt the others (A1: domain is per-build random, not
-     *  enumerable). */
+    /** Opens the packed native blob (v2 authenticated ChaCha20-Poly1305, or
+     *  legacy v1 unauthenticated ChaCha20 for compatibility) through the shared
+     *  {@link KbnlCodec}. Authentication runs before any decryption/inflate, and
+     *  key/compressed intermediates are wiped by the codec. */
     private static byte[] unpack(byte[] blob) {
-        if (blob.length < 68 || !KbnlKey.isKbnl(blob, 0)) {
-            throw new UnsatisfiedLinkError("KBox native blob: bad magic");
-        }
-        // Layout: magic[4] | blobSalt[32] | nonce[12] | counter[8] | compLen[4] |
-        //   rawLen[4] | domainTag[4] | cipher
-        byte[] blobSalt = new byte[32];
-        byte[] nonce = new byte[12];
-        System.arraycopy(blob, 4, blobSalt, 0, 32);
-        System.arraycopy(blob, 36, nonce, 0, 12);
-        int compLen = readIntLE(blob, 56);
-        int rawLen = readIntLE(blob, 60);
-        int domainTag = readIntLE(blob, 64);
-        // NAT-13: never trust the header — a malformed blob previously produced
-        // NegativeArraySizeException / multi-GB allocations with no context.
-        // A real blob's cipher is the rest of the file and the plaintext library
-        // never exceeds 512 MB.
-        if (compLen <= 0 || compLen > blob.length - 68 || rawLen <= 0
-                || rawLen > (512 << 20)) {
-            throw new UnsatisfiedLinkError("KBox native blob: corrupt length header"
-                    + " (compLen=" + compLen + " rawLen=" + rawLen + " blobLen=" + blob.length + ")");
-        }
-        byte[] cipher = new byte[compLen];
-        System.arraycopy(blob, 68, cipher, 0, compLen);
-        byte[] key = KbnlKey.derive(domainTag, blobSalt);
-        byte[] compressed = ChaCha20.process(key, nonce, 0L, cipher);
-        if (compressed.length != compLen) {
-            KbnlKey.noteBadDecrypt();   // A2: enumeration/wrong-tag burst fuse
-            throw new UnsatisfiedLinkError("KBox native: length mismatch after decrypt");
-        }
         try {
-            byte[] lib = inflate(compressed, rawLen);
-            KbnlKey.noteBlobOpened(domainTag);   // A3: bind this blob to the session
-            return lib;
-        } catch (Exception e) {
-            KbnlKey.noteBadDecrypt();   // A2: wrong key → garbage → inflate failure
-            throw new UnsatisfiedLinkError("KBox native inflate failed: " + e);
+            KbnlCodec.Opened opened = KbnlCodec.open(blob);
+            KbnlKey.noteBlobOpened(opened.domainTag);   // A3: bind this blob to the session
+            return opened.payload;
+        } catch (Throwable t) {
+            KbnlKey.noteBadDecrypt();   // A2: enumeration/bad blob burst fuse
+            if (t instanceof UnsatisfiedLinkError) throw (UnsatisfiedLinkError) t;
+            UnsatisfiedLinkError e = new UnsatisfiedLinkError("KBox native blob: " + t.getMessage());
+            e.initCause(t);
+            throw e;
         }
-    }
-
-    private static byte[] inflate(byte[] data, int rawLen) throws Exception {
-        Inflater inf = new Inflater(true);
-        inf.setInput(data);
-        byte[] out = new byte[rawLen > 0 ? rawLen : data.length * 4];
-        int off = 0;
-        while (off < out.length) {
-            int n = inf.inflate(out, off, out.length - off);
-            if (n == 0) {
-                if (inf.finished() || inf.needsDictionary()) break;
-                if (inf.needsInput()) {
-                    // grow
-                    byte[] grown = new byte[out.length * 2];
-                    System.arraycopy(out, 0, grown, 0, off);
-                    out = grown;
-                    continue;
-                }
-                break;
-            }
-            off += n;
-        }
-        inf.end();
-        if (off == out.length) return out;
-        byte[] trimmed = new byte[off];
-        System.arraycopy(out, 0, trimmed, 0, off);
-        return trimmed;
     }
 
     /**
@@ -496,11 +457,6 @@ public final class NativeLoader {
         } catch (IOException e) {
             throw new UnsatisfiedLinkError("KBox native temp write failed: " + e);
         }
-    }
-
-    private static int readIntLE(byte[] b, int off) {
-        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8)
-                | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
     }
 
     private static byte[] readAll(InputStream in) throws IOException {

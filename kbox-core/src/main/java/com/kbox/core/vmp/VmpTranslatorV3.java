@@ -90,6 +90,49 @@ public final class VmpTranslatorV3 {
                 throw new VmpTranslator.UnsupportedOpcodeException(-1, ex.getMessage());
             }
         }
+        // Methods transformed by earlier passes (CFG/constant/pump) can carry a
+        // stale maxStack/maxLocals. ASM's Analyzer enforces those declared limits,
+        // so valid methods otherwise fail with "Insufficient maximum stack size".
+        // Recompute frame bounds before analyzing; this is metadata-only and does
+        // not change semantic instructions.
+        try {
+            org.objectweb.asm.tree.ClassNode tmpCn = new org.objectweb.asm.tree.ClassNode();
+            tmpCn.version = 52;
+            tmpCn.access = Opcodes.ACC_PUBLIC;
+            tmpCn.name = owner;
+            tmpCn.superName = "java/lang/Object";
+            org.objectweb.asm.tree.MethodNode copy = new org.objectweb.asm.tree.MethodNode(
+                    mn.access, mn.name, mn.desc, mn.signature,
+                    mn.exceptions == null ? null : mn.exceptions.toArray(new String[0]));
+            for (org.objectweb.asm.tree.AbstractInsnNode ins = mn.instructions.getFirst(); ins != null; ins = ins.getNext()) copy.instructions.add(ins.clone(null));
+            copy.tryCatchBlocks.addAll(mn.tryCatchBlocks);
+            copy.maxLocals = mn.maxLocals;
+            copy.maxStack = mn.maxStack;
+            tmpCn.methods.add(copy);
+            org.objectweb.asm.ClassWriter cw = new org.objectweb.asm.ClassWriter(
+                    org.objectweb.asm.ClassWriter.COMPUTE_FRAMES) {
+                @Override protected ClassLoader getClassLoader() { return VmpTranslatorV3.class.getClassLoader(); }
+            };
+            tmpCn.accept(cw);
+            byte[] recomputed = cw.toByteArray();
+            org.objectweb.asm.tree.ClassNode reread = new org.objectweb.asm.tree.ClassNode();
+            new org.objectweb.asm.ClassReader(recomputed).accept(reread, 0);
+            for (org.objectweb.asm.tree.MethodNode rm : reread.methods) {
+                if (rm.name.equals(mn.name) && rm.desc.equals(mn.desc)) {
+                    if (rm.maxLocals > mn.maxLocals) mn.maxLocals = rm.maxLocals;
+                    if (rm.maxStack > mn.maxStack) mn.maxStack = rm.maxStack;
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Temporary class frame computation can fail for unusual handler
+            // shapes. A bounded upper estimate lets the Analyzer validate real
+            // frames instead of rejecting a valid method from stale maxStack.
+            int estimate = Math.min(MAX_REGISTERS / 2, mn.instructions.size() + 8);
+            if (estimate > mn.maxStack) mn.maxStack = estimate;
+            // Fall back to the original frame values; Analyzer below still fails
+            // closed with a precise diagnostic instead of miscompiling.
+        }
         Frame<BasicValue>[] frames;
         try {
             frames = new Analyzer<BasicValue>(

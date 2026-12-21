@@ -92,6 +92,11 @@ public final class ProtectorCli {
         boolean kxNoGrain = false, kxNoAuthz = false, kxNoLeakage = false;
         String logFile = null;    // optional UTF-8 log tap (fixes console mojibake)
         String mainClass = null;  // --main-class: explicit application entry point
+        java.util.List<String> setOverrides = new java.util.ArrayList<>();
+        java.util.List<String> optOverrides = new java.util.ArrayList<>();
+        String vmpIsaOverride = null, jnicIsaOverride = null;
+        Boolean enableVmpOverride = null, enableJnicOverride = null;
+        Boolean pumpOverride = null, vmpFullOverride = null, jnicFullOverride = null, allMaxOverride = null;
         // 常规混淆后置 AEG（Agent 路线）：让"混淆输出"直接带上运行期引导。
         boolean aegAfter = false;
         boolean aegNoLauncher = false, aegNoScripts = false, aegNoAgent = false, aegJvmTrim = false;
@@ -99,6 +104,20 @@ public final class ProtectorCli {
         java.util.List<String> aegIncludePrefixes = new java.util.ArrayList<>();
         long aegSeed = 0L;
         for (int i = 0; i < args.length; i++) {
+            String raw = args[i];
+            if (raw.startsWith("--set=") || raw.startsWith("--opt=")) {
+                boolean strictSet = raw.startsWith("--set=");
+                String setting = raw.substring(raw.indexOf('=') + 1);
+                int eq = setting.indexOf('=');
+                if (eq <= 0 || eq == setting.length() - 1) {
+                    System.err.println("Invalid " + (strictSet ? "--set" : "--opt") + " value: "
+                            + setting + " (expected key=value)");
+                    System.exit(2);
+                }
+                if (strictSet) setOverrides.add(setting);
+                else optOverrides.add(setting);
+                continue;
+            }
             switch (args[i]) {
                 case "--input": case "-i": in = next(args, i++); break;
                 case "--output": case "-o": out = next(args, i++); break;
@@ -168,6 +187,29 @@ public final class ProtectorCli {
                     neverFail = bool(next(args, i++)); break;
                 case "-useDefaultLibraryPrefixes": case "--useDefaultLibraryPrefixes":
                     useDefaultLibPrefixes = bool(next(args, i++)); break;
+                case "--set": case "--opt": {
+                    String flag = args[i];
+                    String setting = next(args, i++);
+                    int eq = setting.indexOf('=');
+                    if (eq <= 0 || eq == setting.length() - 1) {
+                        System.err.println("Invalid " + flag + " value: " + setting + " (expected key=value)");
+                        System.exit(2);
+                    }
+                    if ("--set".equals(flag)) setOverrides.add(setting);
+                    else optOverrides.add(setting);
+                    break;
+                }
+                case "--vmp-isa": vmpIsaOverride = next(args, i++); break;
+                case "--jnic-isa": jnicIsaOverride = next(args, i++); break;
+                case "--vmp": enableVmpOverride = true; break;
+                case "--no-vmp": enableVmpOverride = false; break;
+                case "--jnic": enableJnicOverride = true; break;
+                case "--no-jnic": enableJnicOverride = false; break;
+                case "--pump": pumpOverride = true; break;
+                case "--no-pump": pumpOverride = false; break;
+                case "--vmp-full": vmpFullOverride = true; break;
+                case "--jnic-full": jnicFullOverride = true; break;
+                case "--all-max": allMaxOverride = true; break;
                 case "--list-presets": listPresets(); return;
                 case "--retrace": case "-retrace": {
                     // 条目 29：ProGuard 兼容堆栈还原。
@@ -332,6 +374,25 @@ public final class ProtectorCli {
             if (dontOptimize) {
                 // In KBox "optimization" maps to control-flow obfuscation.
                 cfg.setObfuscateControlFlow(false);
+            }
+            // NextGen20261220: complete CLI configuration coverage.
+            // Order: config file -> explicit CLI shortcuts -> --set/--opt.
+            // All paths share ConfigLoader.applySetting with config files.
+            if (allMaxOverride != null) ConfigLoader.applySetting(cfg, "allMax", "true", true);
+            if (vmpIsaOverride != null) ConfigLoader.applySetting(cfg, "vmpIsa", vmpIsaOverride, true);
+            if (jnicIsaOverride != null) ConfigLoader.applySetting(cfg, "jnicIsa", jnicIsaOverride, true);
+            if (enableVmpOverride != null) ConfigLoader.applySetting(cfg, "enableVmp", enableVmpOverride.toString(), true);
+            if (enableJnicOverride != null) ConfigLoader.applySetting(cfg, "enableJnic", enableJnicOverride.toString(), true);
+            if (pumpOverride != null) ConfigLoader.applySetting(cfg, "pumpTechnology.enabled", pumpOverride.toString(), true);
+            if (vmpFullOverride != null) ConfigLoader.applySetting(cfg, "vmpCoverage", "full", true);
+            if (jnicFullOverride != null) ConfigLoader.applySetting(cfg, "nativeCoverage", "full", true);
+            for (String setting : optOverrides) {
+                int eq = setting.indexOf('=');
+                ConfigLoader.applySetting(cfg, setting.substring(0, eq), setting.substring(eq + 1), false);
+            }
+            for (String setting : setOverrides) {
+                int eq = setting.indexOf('=');
+                ConfigLoader.applySetting(cfg, setting.substring(0, eq), setting.substring(eq + 1), true);
             }
 
             Path workDir = Paths.get(out).getParent() == null
@@ -625,6 +686,19 @@ public final class ProtectorCli {
         System.out.println("  --kx-no-grain           Disable KX-Grain container emission");
         System.out.println("  --kx-no-authz           Disable KX authorization context");
         System.out.println("  --kx-no-leakage         Disable KX leakage model reporting");
+        System.out.println();
+        System.out.println("  NextGen20261220 complete config coverage:");
+        System.out.println("  --set KEY=VALUE          Override any ProtectionConfig key (strict; repeatable)");
+        System.out.println("                           e.g. --set pumpTechnology.enabled=true --set pumpTechnology.semantic.spt=true");
+        System.out.println("  --opt KEY=VALUE          Alias of --set (repeatable)");
+        System.out.println("  --vmp-isa N              VMP ISA version (2 or 3)");
+        System.out.println("  --jnic-isa N             JNIC ISA version (3 or 4)");
+        System.out.println("  --vmp / --no-vmp         Enable/disable Java VMP");
+        System.out.println("  --jnic / --no-jnic       Enable/disable native JNIC");
+        System.out.println("  --pump / --no-pump       Enable/disable Pump Technology layer");
+        System.out.println("  --vmp-full               Attempt every VMP-supported method (vmpCoverage=full)");
+        System.out.println("  --jnic-full              Attempt every JNIC-supported method (nativeCoverage=full)");
+        System.out.println("  --all-max                Apply allMax preset (then --set can override)");
         System.out.println();
         System.out.println("  --mc-preset NAME         Apply a Minecraft mod-loader preset:");
         System.out.println("                           NEOFORGE, FORGE, FABRIC, BUKKIT, MIXIN");

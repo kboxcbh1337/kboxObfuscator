@@ -344,6 +344,80 @@ public final class ConfigLoader {
 
     /** PL-13: strict boolean parse — garbage now throws (aggregated by load)
      *  instead of silently evaluating to false and switching protection off. */
+    /**
+     * Applies one configuration key/value with exactly the same parsing rules
+     * used by config files. Exposed for CLI `--set key=value` overrides and
+     * Maven/GUI adapters so all entry points share one validation path.
+     */
+    public static void applySetting(ProtectionConfig cfg, String key, String value, boolean strict)
+            throws KBoxException {
+        if (cfg == null) throw new IllegalArgumentException("cfg");
+        if (key == null || key.trim().isEmpty()) throw new KBoxException("configuration key must not be empty");
+        if (value == null) throw new KBoxException("configuration value must not be null for " + key);
+        String k = key.trim();
+        if (strict && !isKnownKey(k)) throw new KBoxException("unknown configuration key '" + k + "'");
+        apply(cfg, k, value.trim());
+    }
+
+    /** True when the key is accepted by the config parser (including aliases). */
+    public static boolean isKnownKey(String key) {
+        if (key == null) return false;
+        switch (key.trim()) {
+            case "allMax": case "renameIdentifiers": case "encryptStrings": case "obfuscateControlFlow":
+            case "obfuscateEntryPoint": case "encryptClasses": case "enableVmp": case "enableBfvm":
+            case "enableOtp": case "vmpInterleave": case "vmpIsa": case "jnicIsa": case "brainfuckShield":
+            case "brainfuckShieldLevel": case "reflectionGate": case "enableVmpNative": case "enableJnic":
+            case "obfuscateResources": case "brainfuckLoader": case "mainClass": case "plaintextAudit":
+            case "autoAdaptMinecraft": case "mcForceVmp": case "fixKotlinMetadata": case "antiDecompilerLevel":
+            case "antiDebug": case "vmpSelfCheck": case "scatterStrings": case "watermark": case "integrityCheck":
+            case "exceptionJumpObf": case "nativeAntiHook": case "nullGuard": case "methodInlineExtract":
+            case "signatureBind": case "eraseAnnotations": case "eraseDebugInfo": case "eraseSignatures":
+            case "keepSourceFile": case "keepLineNumbers": case "keepLocalVariables": case "keepMethodParameters":
+            case "shrink": case "shrinkMembers": case "shrinkResources": case "optimize": case "stripCalls":
+            case "stripLogs": case "stripKotlinIntrinsics": case "nameHash": case "nameSalt": case "nameDictionary":
+            case "overloadInduction": case "nameMode": case "flattenPackages": case "onlyRenamePrivate":
+            case "separateFieldNamespace": case "adaptResourceFileNames": case "adaptResourceFileContents":
+            case "keep": case "keepclassmembers": case "keepnames": case "keepclasseswithmembers":
+            case "keepclassmembernames": case "hideCallGraph": case "fakeDebugInfo": case "whiteboxStrings":
+            case "obfuscateConstants": case "mbaConstants": case "honeypot": case "verifyDump": case "packThreads":
+            case "opaqueStateMachine": case "blobMockFill": case "methodSplit": case "sentinelInterleave":
+            case "stackFrameRedirect": case "entropyTimeAnchor": case "selfWipeSections": case "processHeartbeat":
+            case "honeypotPe": case "oneTimeSemantic": case "lineageChain": case "selfRefAuth": case "selfWipe":
+            case "multiRep": case "polyGold": case "signalPoison": case "buildSigBind": case "typeConfusion":
+            case "kryptonX.enabled": case "kryptonX.mode": case "kryptonX.grain.enabled": case "kryptonX.language.enabled":
+            case "kryptonX.runtime.backend": case "kryptonX.cryptography.enabled":
+            case "kryptonX.cryptography.algorithmProfile": case "kryptonX.distributedKey.enabled":
+            case "kryptonX.distributedKey.mode": case "kryptonX.authorization.enabled": case "kryptonX.leakage.enabled":
+            case "kryptonX.formalVerification.enabled": case "kryptonX.hardwareValidation.enabled":
+            case "kryptonX.compatibility.strict": case "parallelThreads": case "gpuAccel": case "mappingFile":
+            case "useMapping": case "silentShield": case "silentShieldReport": case "modernStackAdapt":
+            case "adaptabilityReport": case "controlFlowStrength": case "cfgGraphDispatcher":
+            case "pumpTechnology.cfg.graphDispatcher": case "pumpTechnology.enabled": case "pumpTechnology.version":
+            case "pumpTechnology.compatibility.strictMode": case "pumpTechnology.compatibility.rejectUnsafeTransformations":
+            case "pumpTechnology.semantic.spt": case "pumpTechnology.semantic.dft": case "pumpTechnology.semantic.tsc":
+            case "pumpTechnology.object.osc": case "pumpTechnology.structure.crc": case "pumpTechnology.structure.eoc":
+            case "pumpTechnology.structure.cgo": case "pumpTechnology.metadata.msc": case "pumpTechnology.evolution.mse":
+            case "pumpTechnology.evolution.pgm": case "pumpTechnology.evolution.bdi": case "pumpTechnology.verification.sce":
+            case "pumpTechnology.verification.differentialTesting": case "pumpTechnology.assessment.sra":
+            case "pumpTechnology.compatibilityEngine.acf": case "pumpTechnology.reportDir":
+            case "flattenerMinInsns": case "flattenerMin": case "flattenerMaxInsns": case "flattenerMax":
+            case "stringEncryptionStrength": case "mbaRewrite": case "sedVx": case "sedVxMaxSlices": case "sedVxBudget":
+            case "jnicEplDriven": case "failOnNativeError": case "nativeCoverage": case "vmpCoverage": case "cc":
+            case "nativeShell": case "protectNativeLibs": case "shieldNativeOutput": case "nativeSrox":
+            case "nativeSroxLevel": case "nativeSroxReport": case "brainfuckMcHybrid": case "licPublicKey":
+            case "licensePublicKey": case "licAppSecret": case "licenseAppSecret": case "neverFail":
+            case "renamePackages": case "fixedXorKey": case "rollbackToOriginalBytes": case "autoKeepRules":
+            case "quiet": case "suppressWarnings": case "keepAttributes": case "libraryPrefix": case "userPrefix":
+            case "useDefaultLibraryPrefixes": case "keepPrefix": case "excludeControlFlow": case "keepMember":
+            case "nativeMethod": case "jniPlatform": case "vmpMethod": case "bfvmMethod": case "nativeEligiblePrefix":
+            case "nativeExcludePrefix": case "vmpExcludePrefix": case "vmpIncludePrefix": case "jnicExcludePrefix":
+            case "jnicIncludePrefix": case "bodyExcludePrefix": case "entryPoint": case "encryptResource":
+            case "excludeResource": case "encryptClassPrefix":
+                return true;
+            default:
+                return false;
+        }
+    }
     private static boolean bool(String v) {
         if ("true".equalsIgnoreCase(v) || "1".equals(v) || "yes".equalsIgnoreCase(v)) return true;
         if ("false".equalsIgnoreCase(v) || "0".equals(v) || "no".equalsIgnoreCase(v)) return false;

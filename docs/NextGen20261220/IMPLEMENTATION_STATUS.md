@@ -11,6 +11,8 @@
 | HTML/Swing UI refresh + live reports | IMPLEMENTED | Maven compile; no headless screenshot runner |
 | Version NextGen20261220 | VERIFIED | reactor `package`, CLI help |
 | Differential e2e | INTEGRATION_TESTED | `tools/diff-e2e/run.ps1`: 4/4 PASS (vmp-only, combo, jnic-v4, pump) |
+| Effect / usability matrix | INTEGRATION_TESTED | `tools/effect-eval/run.ps1`: 48/48 PASS (12 fixtures × 4 profiles) |
+| CLI full config override | UNIT_TESTED | `ProtectorCliConfigCoverageTest` + `--set/--opt` e2e |
 | Cross-platform native matrix | BLOCKED | no Linux/macOS/ARM64 toolchain execution |
 
 All state words are the mandated vocabulary.

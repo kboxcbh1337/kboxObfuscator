@@ -2,6 +2,24 @@
 
 This guide describes the CLI in release `NextGen20261220` (Maven version `NextGen20261220`). Use `--help` for the flags supported by the JAR you are running.
 
+## Complete config coverage from CLI
+
+Every `ProtectionConfig` key accepted by the config-file parser can now be overridden from the command line without writing a config file. Precedence is deterministic: **config file → shortcut flags → `--set`/`--opt`**.
+
+```powershell
+java -jar kbox-obfuscator-nextgen-NextGen20261220.jar -i app.jar -o out.jar `
+  --vmp --vmp-isa 3 --vmp-full --jnic --jnic-isa 4 --pump `
+  --set=pumpTechnology.semantic.spt=true `
+  --set=pumpTechnology.structure.crc=true `
+  --set=cc=C:/msys64/mingw64/bin/gcc.exe
+```
+
+- `--set KEY=VALUE` and `--set=KEY=VALUE` are both accepted (repeatable; strict unknown-key rejection).
+- `--opt` is an alias for compatibility with older scripts.
+- Shortcuts: `--vmp/--no-vmp`, `--jnic/--no-jnic`, `--pump/--no-pump`, `--vmp-isa N`, `--jnic-isa N`, `--vmp-full`, `--jnic-full`, `--all-max`.
+- Any other accepted key (for example `pumpTechnology.verification.sce=true`, `encryptStrings=false`, `controlFlowStrength=3`, `autoKeepRules=true`) can be passed with `--set`.
+
+
 ## Protect a JAR
 
 The CLI accepts ordinary JARs and Spring Boot fat JARs. A config file is optional:

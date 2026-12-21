@@ -3,6 +3,7 @@ param(
     [string]$Java = (Join-Path $env:JAVA_HOME 'bin\java.exe'),
     [string]$Javac = (Join-Path $env:JAVA_HOME 'bin\javac.exe'),
     [string]$JarTool = (Join-Path $env:JAVA_HOME 'bin\jar.exe'),
+    [int]$VmpIsa = 1,
     [int]$Forks = 5,
     [int]$WarmupCalls = 1500,
     [int]$Iterations = 2000,
@@ -38,6 +39,7 @@ $config = Join-Path $scratch 'vmp-only.conf'
 @(
     'enableVmp = true',
     'vmpCoverage = full',
+    ('vmpIsa = ' + $VmpIsa),
     'vmpMethod = bench.Kernel#compute#(I)I',
     'renameIdentifiers = false',
     'encryptStrings = false',
@@ -63,10 +65,26 @@ $config = Join-Path $scratch 'vmp-only.conf'
     'cc = kbox-vmp-benchmark-no-native-compiler'
 ) | Set-Content -LiteralPath $config -Encoding ASCII
 
+function Invoke-ProtectedJvm([string]$exe, [string[]]$arguments) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = (($arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"','\"') + '"' } else { $_ } }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEnd()
+    $err = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    return @{ code = $p.ExitCode; out = $out; err = $err }
+}
+
 Push-Location $scratch
 try {
-    & $Java -jar $ProtectorJar --input $plainJar --output $protectedJar --config $config *> $protectionLog
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $protectedJar)) {
+    $protect = Invoke-ProtectedJvm $Java @('-jar', $ProtectorJar, '--input', $plainJar, '--output', $protectedJar, '--config', $config)
+    [System.IO.File]::WriteAllText($protectionLog, $protect.out + "`n--- stderr ---`n" + $protect.err, (New-Object System.Text.UTF8Encoding($false)))
+    if ($protect.code -ne 0 -or -not (Test-Path -LiteralPath $protectedJar)) {
         Get-Content -Tail 80 -LiteralPath $protectionLog
         throw 'The VMP-only protection run failed.'
     }
@@ -152,4 +170,4 @@ $cpu = Get-CimInstance -ClassName Win32_Processor | Select-Object -First 1
 $os = Get-CimInstance -ClassName Win32_OperatingSystem
 Write-Host ("CPU:             {0}" -f $cpu.Name)
 Write-Host ("OS:              {0} build {1}" -f $os.Caption, $os.BuildNumber)
-Write-Host ("Java:            {0}" -f ((& $Java -version 2>&1 | Select-Object -First 1).ToString()))
+$javaVersion = Invoke-ProtectedJvm $Java @('-version'); Write-Host ("Java:            {0}" -f (($javaVersion.err -split "`n" | Where-Object { $_ -match 'version' } | Select-Object -First 1)))

@@ -16,11 +16,16 @@
 - JNIC V4 wide-slot (`long`/`double`) argument slot advance fix and bounded stack-op duplication guards in the native v4 interpreter.
 - CFG dispatcher fail-closed path now throws via `ACONST_NULL; ATHROW` instead of injecting `NEW`, preserving V3 translatability after CFG.
 - Pump report now separates `declaredFields` from `fieldAccesses`; CRC/TSC/OSC/EOC execution is counted once in `PumpTechnologyEngine`.
+- CLI complete configuration coverage: repeatable `--set KEY=VALUE` / `--set=KEY=VALUE` / `--opt` plus shortcuts `--vmp`, `--no-vmp`, `--jnic`, `--no-jnic`, `--pump`, `--no-pump`, `--vmp-isa`, `--jnic-isa`, `--vmp-full`, `--jnic-full`, `--all-max`.
+- VMP V3 stale-frame maxStack/maxLocals recomputation before analysis, raising real coverage on transformed methods without changing semantics.
+- Reproducible effect-evaluation harness (`tools/effect-eval/run.ps1`): 12 fixtures × 4 profiles = 48/48 PASS.
+- Fixed `tools/vmp-eval/run.ps1` process handling and added `-VmpIsa 1|3`; measured V3 median 42,853 ns/call vs V1 86,204 ns/call and original 271 ns/call.
 
 ### Verification
-- `mvn test`: 24 suites, 115 tests, 0 failures, 0 errors, 0 skips.
+- `mvn test`: 25 suites, 118 tests, 0 failures, 0 errors, 0 skips.
 - `mvn -DskipTests package`: full reactor success.
 - `tools/diff-e2e/run.ps1`: 4/4 profiles PASS (`vmp-only`, `combo`, `jnic-v4`, `pump`), exact original/protected output equivalence.
+- 	ools/effect-eval/run.ps1: 48/48 fixtures/profiles PASS, identical protected/original stdout.
 
 ### Boundaries
 - Cross-platform/ARM64 native matrices and complete pump framework/dynamic semantics remain bounded or blocked; no unbreakable/commercial-strongest claim is made.

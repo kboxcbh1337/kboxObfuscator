@@ -40,7 +40,7 @@
 - Kept lowering for switch and 1–2 dimensional multi-array operations; unsupported operations fall back and are reported.
 - Added non-constructor `INVOKESPECIAL` support: the stub class binds a `MethodHandles.Lookup` created from its own `<clinit>`, and the interpreter executes `Lookup.findSpecial` for `super.method()` and `Interface.super.method()`. Direct virtualized bodies named `<init>`/`<clinit>` remain rejected, while ordinary-method allocation uses verifier-safe `NEW`/`CONSTRUCTOR` records.
 - Pipeline integration test protects and executes a real app with V3 methods.
-- Ordinary-method `NEW` + matching `<init>` lowering (`V3Alloc`/`SemanticConstructor`) preserves class initialization, nested constructor chaining and final fields; `INVOKEDYNAMIC` resolves through `JnicIndy`. Effect matrix V3 coverage is now 10/10 basic, 18/18 j17, 10/10 inner, 1/1 serial, 4/6 except, with the two skipped exception methods explicitly reported.
+- Ordinary-method `NEW` + matching `<init>` lowering (`V3Alloc`/`SemanticConstructor`) preserves class initialization, nested constructor chaining and final fields; `INVOKEDYNAMIC` resolves through `JnicIndy`. Effect matrix V3 coverage is now 10/10 basic, 18/18 j17, 10/10 inner, 1/1 serial, 6/6 except; direct `<init>/<clinit>` bodies remain explicitly UNSUPPORTED.
 
 ### 2.3 CFG
 

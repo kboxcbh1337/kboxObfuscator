@@ -32,3 +32,8 @@
 - Minecraft mod adaptation now preserves loader-sensitive annotations (`@Mod`, `@EventHandler`, `@SubscribeEvent`, Mixin annotations), entry/framework bodies and metadata resources; `MinecraftModDetectorTest` covers Fabric, Bukkit and Forge-like jars.
 - Added `tools/compat-matrix/run.ps1`: JDK 8/17/21/25 matrix is 4/4 PASS on Windows x86-64; Linux/macOS/ARM64/Android remain explicitly UNSUPPORTED/BLOCKED.
 - Verification: full Maven test suite; 48/48 effect-eval; 4/4 diff-e2e; full package.
+- Incident fix: Brainfuck boot runtime injection now includes `ChaCha20Poly1305$PolyState`, `KbnlCodec$Opened` and blob `KboxIndy`; `NativeCompiler` ASCII staging copies sibling C includes; real `Helloworld` maximum-profile JAR runs on JDK 17. `except` VMP V3 coverage is now 6/6.
+
+
+- VMP V3 verifier-safe `<init>/<clinit>` shell virtualization added for bounded straight-line/body shapes; static-final `<clinit>`, try/catch and complex prefixes are explicitly reported as unsupported.
+- Brainfuck boot runtime closure now includes nested AEAD classes (`PolyState`, `Opened`) and blob `KboxIndy`; NativeCompiler ASCII staging preserves sibling C includes; real `Helloworld` maximum profile runs on JDK 17.

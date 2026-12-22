@@ -119,6 +119,53 @@ public class PumpPipelineIntegrationTest {
         assertEquals("12:579:369", run(out));
     }
 
+
+    @Test public void brainfuckLoaderKeepsNativeCryptoNestedRuntimeClassesAndIndy()
+            throws Exception {
+        Path tmp = Files.createTempDirectory("kbox-bf-e2e-");
+        Path src = tmp.resolve("src"), classes = tmp.resolve("classes");
+        Files.createDirectories(src); Files.createDirectories(classes);
+        String code = "public final class BfHello {"
+                + " public static void main(String[] a){"
+                + "  Runnable r = () -> System.out.println(\"Hello BF\");"
+                + "  r.run();"
+                + " }"
+                + "}";
+        Path f = src.resolve("BfHello.java");
+        Files.write(f, code.getBytes(StandardCharsets.UTF_8));
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "--release", "8", "-d", classes.toString(), f.toString()));
+        Path in = tmp.resolve("in.jar"), out = tmp.resolve("out.jar");
+        writeJar(in, classes, "BfHello");
+        ProtectionConfig cfg = new ProtectionConfig();
+        cfg.setRenameIdentifiers(false); cfg.setEncryptStrings(true);
+        cfg.setStringEncryptionStrength(2);
+        cfg.setObfuscateControlFlow(false); cfg.setObfuscateConstants(false);
+        cfg.setEnableVmp(false); cfg.setEnableJnic(false);
+        cfg.setBrainfuckLoader(true); cfg.setEncryptClasses(false);
+        cfg.setObfuscateResources(false); cfg.setShrink(false); cfg.setOptimize(false);
+        cfg.setAntiDecompilerLevel(0); cfg.setAntiDebug(false); cfg.setIntegrityCheck(false);
+        cfg.setSilentShield(false); cfg.setAutoAdaptMinecraft(false); cfg.setMainClass("BfHello");
+        cfg.setCc(System.getenv("KBOX_TEST_CC") != null ? System.getenv("KBOX_TEST_CC") : "gcc");
+        new ProtectionPipeline(in, out, cfg, tmp.resolve("work")).run();
+        assertTrue(Files.exists(out));
+        String entries = jarEntries(out);
+        assertTrue(entries, entries.contains("com/kbox/runtime/KbnlCodec$Opened.class"));
+        assertTrue(entries, entries.contains("com/kbox/runtime/ChaCha20Poly1305$PolyState.class"));
+        // KboxIndy is moved into the BF blob, not left as a plaintext entry.
+        assertFalse(entries, entries.contains("com/kbox/runtime/KboxIndy.class"));
+        assertEquals(run(in), run(out));
+    }
+
+    private static String jarEntries(Path jar) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jar.toFile())) {
+            java.util.Enumeration<java.util.jar.JarEntry> en = jf.entries();
+            while (en.hasMoreElements()) sb.append(en.nextElement().getName()).append('\n');
+        }
+        return sb.toString();
+    }
+
     private static String run(Path jar) throws Exception {
         ProcessBuilder pb = new ProcessBuilder(javaExe(), "-jar", jar.toString());
         pb.redirectErrorStream(true);

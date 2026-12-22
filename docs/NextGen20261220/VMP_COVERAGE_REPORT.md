@@ -9,7 +9,7 @@ Measured on the 12-fixture effect matrix after V3 `NEW`/`<init>`, `INVOKEDYNAMIC
 | basic | 10/10 (100%) | — |
 | datatypes | 5/5 (100%) | — |
 | dynamic | 1/1 (100%) | — |
-| except | 4/6 (66%) | two methods retain original body: `NEW without matching constructor invocation` |
+| except | 6/6 (100%) | all methods including `NEW`/exception-table shapes translated and executed |
 | indy | 2/2 (100%) | Lambda/`INVOKEDYNAMIC` executed |
 | inner | 10/10 (100%) | — |
 | j17 | 18/18 (100%) | includes `INVOKEDYNAMIC` and allocation paths |
@@ -24,4 +24,4 @@ Verification notes:
 - `NEW` records allocate a typed `V3Alloc` token after `Class.forName` initialization; the matching `<init>` record constructs the real instance once and atomically rewrites live token registers. Direct bodies named `<init>`/`<clinit>` remain excluded.
 - `INVOKEDYNAMIC` emits a V3 record with Base64 metadata consumed by `JnicIndy`; ASM field-handle descriptors are resolved separately from method descriptors.
 - `VmpTranslatorV3InvokeSpecialTest`, `VmpTranslatorV3IndyTest`, `VmpPipelineIntegrationTest` and the full 48-row effect matrix pass.
-- Two complex exception fixtures (`exc.b#f#(I)Ljava/lang/String;`, `exc.a#work#(I)I`) remain conservative fallbacks because their `NEW`/`<init>` control-flow shapes are not yet accepted. Their original Java bodies remain valid and are listed in the coverage report; no silent miscompilation occurs.
+- `VmpTranslatorV3` now rejects terminal instructions in an unmatched `NEW` window, allowing the two complex exception fixture methods to translate safely (`except 6/6`). Direct bodies named `<init>`/`<clinit>` remain explicitly UNSUPPORTED because of verifier/uninitialized-this/class-init semantics; no silent miscompilation occurs.

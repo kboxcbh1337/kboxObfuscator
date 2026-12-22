@@ -8,7 +8,7 @@
 
 ## Protection-specific coverage
 
-- **VMP V3:** `basic 10/10`, `datatypes 5/5`, `dynamic 1/1`, `except 4/6`, `indy 2/2`, `inner 10/10`, `j17 18/18`, `reflect 3/3`, `serial 1/1`, `spi 1/1` (fixtures with no configured candidates are excluded from the percentage). `NEW`/`<init>` lowering and `INVOKEDYNAMIC` are verified; two complex exception fixture methods retain a conservative `NEW without matching constructor invocation` fallback and keep their original Java bodies.
+- **VMP V3:** `basic 10/10`, `datatypes 5/5`, `dynamic 1/1`, `except 6/6`, `indy 2/2`, `inner 10/10`, `j17 18/18`, `reflect 3/3`, `serial 1/1`, `spi 1/1` (fixtures with no configured candidates are excluded from the percentage). `NEW`/`<init>` lowering and `INVOKEDYNAMIC` are verified; all six exception fixture methods are virtualized by V3 (`except 6/6`) after the constructor-window terminal guard fix; complex direct `<init>/<clinit>` bodies remain explicitly unsupported.
 - **JNIC V4:** `basic 9/9`, `inner 10/10`, `j17 17/17`, `indy 2/2`, `datatypes 4/4`, `reflect 3/3`; Enum `values()/valueOf()` descriptor remapping and `INVOKEDYNAMIC` field/method handle resolution are covered by `JnicV4EnumIndyTest`. The native ABI was executed through real GCC/JNI on Windows x86-64.
 - **Pump:** all configured entries, including the new **SARE** mask-complement identity re-expression and whole-method CGO dispatcher, execute on eligible fixtures and verify through `COMPUTE_FRAMES`; ineligible fixtures remain explicitly reported as `PLANNED` per entry.
 - **CFG:** graph analysis, witnessed-state dispatcher, branch threading, gated block splitting and conservative fail-closed fallback are retained; the dispatcher now also participates for VMP targets when frames/stack shapes are safe.

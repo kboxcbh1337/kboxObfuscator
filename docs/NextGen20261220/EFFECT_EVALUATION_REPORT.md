@@ -33,7 +33,7 @@ Coverage is read from each profile's `kbox-work/vmp-coverage.txt` after frame-bo
 | basic | 10/10 (100%) | — |
 | datatypes | 5/5 (100%) | — |
 | dynamic | 1/1 (100%) | — |
-| except | 4/6 (66%) | two complex `NEW` shapes conservatively skipped; original Java retained |
+| except | 6/6 (100%) | all six methods including `NEW`/exception-table shapes virtualized |
 | indy | 2/2 (100%) | Lambda/`INVOKEDYNAMIC` executed |
 | inner | 10/10 (100%) | — |
 | j17 | 18/18 (100%) | includes `INVOKEDYNAMIC` and `NEW` |

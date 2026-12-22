@@ -171,4 +171,81 @@ public class VmpTranslatorV3InvokeSpecialTest {
 
     private static final class V3NewFixtureHolder { }
 
+    @Test public void v3ConstructorAndClinitShellsPreserveBehavior() throws Exception {
+        Path tmp = Files.createTempDirectory("kbox-v3-shell-");
+        Path src = tmp.resolve("V3ShellFixture.java");
+        Path classes = tmp.resolve("classes");
+        Files.createDirectories(classes);
+        String code = ""
+                + "public class V3ShellFixture {\n"
+                + "  static class Base { int value; Base(int x) { value = x + 5; } }\n"
+                + "  static class Child extends Base {\n"
+                + "    int extra;\n"
+                + "    Child(int x) { super(x); extra = x * 2; }\n"
+                + "    int sum() { return value + extra; }\n"
+                + "  }\n"
+                + "  static int staticValue;\n"
+                + "  static { staticValue = 11; }\n"
+                + "  public static int run(int x) { return new Child(x).sum() + staticValue; }\n"
+                + "}\n";
+        Files.write(src, code.getBytes("UTF-8"));
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "--release", "8", "-nowarn", "-d", classes.toString(), src.toString()));
+        ClassGraph graph = new ClassGraph();
+        for (Path p : Files.newDirectoryStream(classes, "*.class")) {
+            byte[] bytes = Files.readAllBytes(p);
+            ClassNode node = new ClassNode();
+            new ClassReader(bytes).accept(node, 0);
+            graph.addClass(node.name, node, bytes);
+        }
+        Map<String, VmpTranslator.Result> planned = new HashMap<>();
+        for (ClassNode node : graph.getClasses().values()) {
+            for (MethodNode mn : node.methods) {
+                if ("<init>".equals(mn.name) || "<clinit>".equals(mn.name)) {
+                    if ("<clinit>".equals(mn.name) && VmpTranslatorV3.hasStaticFinalWrite(node, mn)) continue;
+                    String key = node.name + "#" + mn.name + "#" + mn.desc;
+                    if (mn.name.equals("<init>") || mn.name.equals("<clinit>")) {
+                        String r = VmpTranslatorV3.shellIneligibilityReason(node.name, mn);
+                        if (r != null) continue;
+                        planned.put(key, VmpTranslatorV3.translateShell(node.name, mn, 0));
+                    }
+                }
+            }
+        }
+        assertTrue("expected constructor/clinit shell plans", planned.size() >= 2);
+        synchronized (ProtectionPipeline.class) {
+            try (BuildStateScope scope = new BuildStateScope()) {
+                byte[] seed = new byte[32];
+                Arrays.fill(seed, (byte) 0x66);
+                HardwareKeyRing.attachBuildSeed(seed);
+                VmpMethodInjector injector = new VmpMethodInjector();
+                Map<String, byte[]> transformed = new HashMap<>();
+                for (ClassNode node : graph.getClasses().values()) {
+                    injector.rewrite(node, planned);
+                    ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+                        @Override protected ClassLoader getClassLoader() { return getClass().getClassLoader(); }
+                    };
+                    node.accept(cw);
+                    transformed.put(node.name.replace('/', '.'), cw.toByteArray());
+                }
+                ClassLoader loader = new ClassLoader(V3ShellFixtureHolder.class.getClassLoader()) {
+                    @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+                        byte[] bytes = transformed.get(name);
+                        if (bytes == null) return super.findClass(name);
+                        return defineClass(name, bytes, 0, bytes.length);
+                    }
+                };
+                Class<?> loaded = loader.loadClass("V3ShellFixture");
+                java.lang.reflect.Method run = loaded.getDeclaredMethod("run", int.class);
+                run.setAccessible(true);
+                for (int x : new int[]{-5, 0, 1, 4, 17}) {
+                    int expected = (x + 5) + (x * 2) + 11;
+                    assertEquals("x=" + x, expected, ((Integer) run.invoke(null, x)).intValue());
+                }
+            }
+        }
+    }
+
+    private static final class V3ShellFixtureHolder { }
+
 }

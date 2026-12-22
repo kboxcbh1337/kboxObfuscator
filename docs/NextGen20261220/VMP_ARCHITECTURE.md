@@ -6,3 +6,11 @@
 - V3 special calls: non-constructor `INVOKESPECIAL` is a V3 opcode. At injection time the transformed class binds (a) its internal name and (b) a `MethodHandles.Lookup` created from the class's own `<clinit>`; execution uses `Lookup.findSpecial` for `super.method()` and `Interface.super.method()` so non-virtual dispatch and caller-package authority are retained.
 - V3 allocation: `NEW` records create a typed `V3Alloc` token after triggering target-class initialization; the matching `<init>` record materializes the object once through `SemanticConstructor` and atomically rewrites every live register holding the token. This preserves constructor side effects, nested constructor chaining, final fields and exception propagation without attempting to mutate an already-constructed object.
 - Compatibility boundaries: direct virtualization of methods named `<init>`/`<clinit>` remains unsupported; unsupported allocation/layout patterns, unresolved dynamic constants and 3+ dimensional multi-arrays are rejected and reported; shared Java/native runtime retained.
+
+## 2026-12-22 verifier-safe shell extension
+
+- V3 now supports bounded constructor/class-initializer shell translation:
+  - `<init>` keeps the JVM-required `super()/this()` prefix in the real constructor, extracts the post-initialization suffix into a synthetic static V3 body, and calls it after verifier-required initialization.
+  - `<clinit>` keeps V3 metadata initialization in the real class initializer and translates the original static body through a synthetic static V3 method.
+  - Constructors/class initializers with exception tables, non-straight-line pre-super code, unsupported frames, or static-final writes in `<clinit>` remain explicit conservative fallbacks.
+- `VmpTranslatorV3InvokeSpecialTest` covers constructor/clinit shell behavior; ordinary-method `NEW`/`<init>` and `INVOKEDYNAMIC` remain covered by the V3 integration tests.

@@ -1012,8 +1012,11 @@ public final class Packager {
                 putEntry(out, clsRoot + "META-INF/kbox/native-crypto.bin", nativeCryptoBlob);
                 rtCount += injectOne(out, clsRoot, "com/kbox/runtime/NativeCrypto", rtInjected, graph);
                 rtCount += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec", rtInjected, graph);
+                rtCount += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec$Opened", rtInjected, graph);
                 rtCount += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", rtInjected, graph);
+                rtCount += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", rtInjected, graph);
                 rtCount += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20", rtInjected, graph);
+                rtCount += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20$Keystream", rtInjected, graph);
                 rtCount += injectOne(out, clsRoot, "com/kbox/runtime/KbnlKey", rtInjected, graph);
                 KBoxLog.info(TAG, "Wrote packed native crypto blob ("
                         + nativeCryptoBlob.length + " bytes) -> META-INF/kbox/native-crypto.bin");
@@ -1594,7 +1597,13 @@ public final class Packager {
             // NativeLoader.unpack() delegates to KbnlCodec (v2 AEAD + legacy v1),
             // which needs ChaCha20Poly1305 + ChaCha20 alongside KbnlKey.
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/KbnlCodec", rtInjected, graph, bootObs);
+            // Nested runtime classes are separate class-file entries. Omitting
+            // them from the BF boot set causes UnsatisfiedLinkError while
+            // NativeLoader.unpack() decodes native.bin (real report:
+            // ChaCha20Poly1305$PolyState ClassNotFoundException).
+            rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/KbnlCodec$Opened", rtInjected, graph, bootObs);
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", rtInjected, graph, bootObs);
+            rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", rtInjected, graph, bootObs);
             // NativeLoader.unpack() needs KbnlKey.derive() before the blob is
             // decodable, so KbnlKey must also ship as a plain boot class.
             rtCount += injectBoot(out, clsRoot, "com/kbox/runtime/KbnlKey", rtInjected, graph, bootObs);
@@ -2588,6 +2597,8 @@ public final class Packager {
                 count += injectOne(out, clsRoot, "com/kbox/runtime/JnicIndy", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec$Opened", injected, graph);
             }
         // BFVM full virtualization runtime: BfRuntime.call is referenced by every
         // BFVM-transformed method stub, and it (transitively) needs BfInterpreter
@@ -2794,8 +2805,11 @@ public final class Packager {
         if (cfg.isEncryptStrings() || cfg.isEncryptClasses() || cfg.isEnableVmp()) {
             count += collectOne(classes, graph, "com/kbox/runtime/HardwareKeyRing");
         }
-        if (cfg.isEnableJnic()) {
+        if (cfg.isEnableJnic() || cfg.getStringEncryptionStrength() >= 2) {
             count += collectOne(classes, graph, "com/kbox/runtime/JnicIndy");
+            if (cfg.getStringEncryptionStrength() >= 2) {
+                count += collectOne(classes, graph, "com/kbox/runtime/KboxIndy");
+            }
         }
         // kboxDedeobfShieldV1 dynamic guard rides the blob when any D/C/X layer is on.
         if (cfg.getMethodSplit() > 0 || cfg.getOpaqueStateMachine() > 0

@@ -8,6 +8,7 @@ import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.FrameNode;
+import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.LocalVariableNode;
@@ -19,6 +20,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.Map;
+import java.util.HashMap;
 
 /**
  * Rewrites a class so that each VMP-eligible method body is:
@@ -521,7 +523,7 @@ public final class VmpMethodInjector {
                 }
             }
             if (r.isaVersion == 3) {
-                String reason = v3IneligibleReason(mn);
+                String reason = v3IneligibleReason(cn, mn);
                 if (reason != null) {
                     KBoxLog.warn(TAG, "V3 VMP ineligible for " + key + ": " + reason);
                     perMethod.remove(key);
@@ -567,13 +569,19 @@ public final class VmpMethodInjector {
                     if (bfLevel > 0) {
                         throw new KBoxException("BrainfuckShield is only compatible with VMP ISA 1");
                     }
-                    String reason = v3IneligibleReason(mn);
+                    String reason = v3IneligibleReason(cn, mn);
                     if (reason != null) throw new KBoxException(reason);
                     if (r.registerCount != r.maxLocals + r.maxStack + VmpTranslatorV3.SCRATCH_REGISTERS) {
                         throw new KBoxException("V3 registerCount metadata disagrees with frame");
                     }
-                    EncryptedV3Program ep = encryptV3(r, cn.name, mn.name, mn.desc);
-                    injectV3(cn, mn, ep, idx);
+                    if ("<init>".equals(mn.name)) {
+                        injectV3ConstructorShell(cn, mn, r, idx);
+                    } else if ("<clinit>".equals(mn.name)) {
+                        injectV3ClinitShell(cn, mn, r, idx);
+                    } else {
+                        EncryptedV3Program ep = encryptV3(r, cn.name, mn.name, mn.desc);
+                        injectV3(cn, mn, ep, idx);
+                    }
                 } else {
                     throw new KBoxException("Unsupported VMP ISA version " + r.isaVersion);
                 }
@@ -619,14 +627,18 @@ public final class VmpMethodInjector {
         return null;
     }
 
-    private static String v3IneligibleReason(MethodNode mn) {
-        if (mn.name.equals("<init>") || mn.name.equals("<clinit>")) {
-            return "V3 cannot virtualize constructors or class initializers";
-        }
+    private static String v3IneligibleReason(ClassNode cn, MethodNode mn) {
         if ((mn.access & (Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT)) != 0) {
             return "native/abstract method has no Code attribute";
         }
         try {
+            if ("<init>".equals(mn.name) || "<clinit>".equals(mn.name)) {
+                if ("<clinit>".equals(mn.name) && VmpTranslatorV3.hasStaticFinalWrite(cn, mn)) {
+                    return "V3 class-initializer static-final writes remain unsupported";
+                }
+                String reason = VmpTranslatorV3.shellIneligibilityReason(cn.name, mn);
+                return reason == null ? null : "V3 shell ineligible: " + reason;
+            }
             String reason = VmpTranslatorV3.ineligibilityReason(mn);
             return reason == null ? null : "V3 ineligible: " + reason;
         } catch (Throwable t) {
@@ -882,6 +894,92 @@ public final class VmpMethodInjector {
         unboxReturn(mn, retType);
         mn.maxStack = 8 + argTypes.length;
         mn.maxLocals = Math.max(mn.maxLocals, localIdx + 2);
+    }
+
+    /** Injects a constructor shell + extracted V3 body method. */
+    private void injectV3ConstructorShell(ClassNode cn, MethodNode ctor,
+                                          VmpTranslator.Result bodyResult, int idx) throws IOException {
+        MethodNode body = VmpTranslatorV3.constructorBodyNode(cn.name, ctor);
+        if (body == null) throw new KBoxException("constructor shell extraction failed");
+        String bodyName = "$kboxv3ctor_" + idx;
+        body.name = bodyName;
+        cn.methods.add(body);
+        EncryptedV3Program ep = encryptV3(bodyResult, cn.name, body.name, body.desc);
+        injectV3(cn, body, ep, idx);
+
+        // Rebuild the real constructor: verifier-required prefix through the
+        // super/this call, then invoke the V3 body static method and return.
+        InsnList shell = new InsnList();
+        Map<LabelNode, LabelNode> labelMap = new HashMap<>();
+        for (AbstractInsnNode n = ctor.instructions.getFirst(); n != null; n = n.getNext()) {
+            if (n instanceof LabelNode) labelMap.put((LabelNode) n, new LabelNode());
+        }
+        int initIndex = VmpTranslatorV3.findConstructorInitCall(ctor);
+        if (initIndex < 0) throw new KBoxException("constructor shell prefix missing");
+        for (int i = 0; i <= initIndex; i++) {
+            AbstractInsnNode n = ctor.instructions.get(i);
+            if (n instanceof FrameNode || n instanceof LineNumberNode) continue;
+            shell.add(n.clone(labelMap));
+        }
+        shell.add(new org.objectweb.asm.tree.VarInsnNode(Opcodes.ALOAD, 0));
+        Type[] args = Type.getArgumentTypes(ctor.desc);
+        int slot = 1;
+        for (Type t : args) {
+            shell.add(new org.objectweb.asm.tree.VarInsnNode(loadOpcode(t), slot));
+            slot += t.getSize();
+        }
+        shell.add(new org.objectweb.asm.tree.MethodInsnNode(Opcodes.INVOKESTATIC,
+                cn.name, bodyName, body.desc, false));
+        shell.add(new org.objectweb.asm.tree.InsnNode(Opcodes.RETURN));
+        ctor.instructions.clear();
+        if (ctor.tryCatchBlocks != null) ctor.tryCatchBlocks.clear();
+        ctor.instructions.add(shell);
+        ctor.maxLocals = Math.max(ctor.maxLocals, slot);
+        ctor.maxStack = Math.max(ctor.maxStack, 2 + args.length);
+    }
+
+    /** Injects a class-initializer shell + extracted V3 static body method. */
+    private void injectV3ClinitShell(ClassNode cn, MethodNode clinit,
+                                     VmpTranslator.Result bodyResult, int idx) throws IOException {
+        MethodNode body = VmpTranslatorV3.clinitBodyNode(cn.name, clinit);
+        if (body == null) throw new KBoxException("class-initializer shell extraction failed");
+        String bodyName = "$kboxv3clinit_" + idx;
+        body.name = bodyName;
+        cn.methods.add(body);
+
+        // Make the real clinit an empty shell first. injectV3 will prepend its
+        // V3Method metadata initialization to this real <clinit>, then the
+        // shell invokes the separately virtualized body method.
+        clinit.instructions.clear();
+        clinit.instructions.add(new org.objectweb.asm.tree.InsnNode(Opcodes.RETURN));
+        clinit.tryCatchBlocks.clear();
+        clinit.localVariables = null;
+
+        EncryptedV3Program ep = encryptV3(bodyResult, cn.name, body.name, body.desc);
+        injectV3(cn, body, ep, idx);
+        // injectV3 prepended metadata init to clinit; add the body invocation
+        // immediately before the final RETURN.
+        AbstractInsnNode ret = clinit.instructions.getLast();
+        while (ret != null && ret.getOpcode() < 0) ret = ret.getPrevious();
+        if (ret == null || ret.getOpcode() != Opcodes.RETURN) {
+            throw new KBoxException("class-initializer shell return missing");
+        }
+        InsnList call = new InsnList();
+        call.add(new org.objectweb.asm.tree.MethodInsnNode(Opcodes.INVOKESTATIC,
+                cn.name, bodyName, body.desc, false));
+        clinit.instructions.insertBefore(ret, call);
+        clinit.maxLocals = Math.max(clinit.maxLocals, 1);
+        clinit.maxStack = Math.max(clinit.maxStack, 2);
+    }
+
+    private static int loadOpcode(Type t) {
+        switch (t.getSort()) {
+            case Type.BOOLEAN: case Type.BYTE: case Type.CHAR: case Type.SHORT: case Type.INT: return Opcodes.ILOAD;
+            case Type.FLOAT: return Opcodes.FLOAD;
+            case Type.LONG: return Opcodes.LLOAD;
+            case Type.DOUBLE: return Opcodes.DLOAD;
+            default: return Opcodes.ALOAD;
+        }
     }
 
     /** Replaces one method body with an authenticated V3 register-machine stub. */

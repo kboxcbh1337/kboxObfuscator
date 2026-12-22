@@ -4,6 +4,20 @@
 
 ---
 
+## NextGen20261220 — 2026-12-22 BF runtime incident repair
+
+### Fixed
+- Brainfuck boot runtime now injects `ChaCha20Poly1305$PolyState`, `KbnlCodec$Opened` and blob `KboxIndy`, fixing `UnsatisfiedLinkError` caused by missing nested runtime class.
+- Non-BF native-crypto and VMP V2/V3 runtime injection paths also include the nested AEAD/stream classes.
+- `NativeCompiler` copies sibling `.c`/`.h` files into ASCII-only staging directories, fixing GCC `kbox_reflect_loader.c: No such file or directory` on non-ASCII workspaces.
+- VMP V3 constructor matching now rejects terminal instructions inside an unmatched `NEW` window, lifting the `except` fixture to `6/6 (100%)`.
+
+### Verification
+- Real `Helloworld` maximum BF+VMP+JNIC JAR protected with `helloworld-max.conf` and runs on JDK 17 (`HelloWorld`).
+- `tools/effect-eval/run.ps1`: 48/48 PASS; `except` VMP V3 6/6.
+- `tools/diff-e2e/run.ps1`: 4/4 PASS.
+- Verifier-safe `<init>/<clinit>` shell virtualization added for bounded shapes; static-final writes, exception tables, complex prefixes remain explicit UNSUPPORTED fallbacks.
+
 ## NextGen20261220 — 2026-12-22 hardening increment
 
 ### Added
@@ -19,7 +33,7 @@
 - CFG/SARE frame verification and rollback paths verified.
 
 ### Verification
-- Full Maven test suite: all tests pass.
+- Full Maven test suite: all tests pass (constructor/clinit shell differential + BF regression + parser matrix).
 - `tools/effect-eval/run.ps1`: 48/48 PASS (12 fixtures × 4 profiles).
 - `tools/diff-e2e/run.ps1`: 4/4 PASS.
 - `tools/compat-matrix/run.ps1`: JDK 8/17/21/25 = 4/4 PASS on Windows x86-64.

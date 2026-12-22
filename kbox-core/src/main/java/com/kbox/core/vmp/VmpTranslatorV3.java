@@ -4,6 +4,8 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.IincInsnNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
@@ -81,9 +83,13 @@ public final class VmpTranslatorV3 {
             throw new VmpTranslator.UnsupportedOpcodeException(-1,
                     "native/abstract method has no bytecode");
         }
-        if ("<init>".equals(source.name) || "<clinit>".equals(source.name)) {
+        if ("<clinit>".equals(source.name)) {
             throw new VmpTranslator.UnsupportedOpcodeException(-1,
-                    "constructors and class initializers require uninitialized-object semantics");
+                    "class initializers are excluded from V3 virtualization");
+        }
+        if ("<init>".equals(source.name)) {
+            throw new VmpTranslator.UnsupportedOpcodeException(-1,
+                    "direct constructor virtualization is outside the V3 verifier-safe matrix");
         }
 
         MethodNode mn = source;
@@ -270,6 +276,166 @@ public final class VmpTranslatorV3 {
                 Type.getReturnType(mn.desc).getSort(), VmpOpV3.VERSION, registerCount);
     }
 
+    /** Returns true when a class initializer writes a static final field, which
+     *  cannot be safely reproduced through reflection-based PUTSTATIC. */
+    public static boolean hasStaticFinalWrite(ClassNode cn, MethodNode clinit) {
+        if (cn == null || clinit == null || clinit.instructions == null) return false;
+        for (AbstractInsnNode n = clinit.instructions.getFirst(); n != null; n = n.getNext()) {
+            if (!(n instanceof FieldInsnNode)) continue;
+            FieldInsnNode f = (FieldInsnNode) n;
+            if (f.getOpcode() != Opcodes.PUTSTATIC || !cn.name.equals(f.owner)) continue;
+            for (FieldNode fn : cn.fields) {
+                if (fn.name.equals(f.name) && fn.desc.equals(f.desc)
+                        && (fn.access & Opcodes.ACC_FINAL) != 0) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Builds the verifier-safe body used for shell-split virtualization of
+     * {@code <init>} and {@code <clinit>}. The original constructor keeps its
+     * super/this invocation prefix; the remaining instructions are translated
+     * with the receiver as static slot 0. {@code <clinit>} keeps its class-init
+     * metadata prefix in the caller and translates the original body as a static
+     * {@code ()V} program.
+     */
+    public static MethodNode constructorBodyNode(String owner, MethodNode ctor) {
+        if (ctor == null || !"<init>".equals(ctor.name)) return null;
+        try { return buildShellBody(owner, ctor); } catch (RuntimeException ex) { return null; }
+    }
+
+    public static MethodNode clinitBodyNode(String owner, MethodNode clinit) {
+        if (clinit == null || !"<clinit>".equals(clinit.name)) return null;
+        try { return buildShellBody(owner, clinit); } catch (RuntimeException ex) { return null; }
+    }
+
+    public static int findConstructorInitCall(MethodNode ctor) {
+        if (ctor == null || ctor.instructions == null) return -1;
+        for (int i = 0; i < ctor.instructions.size(); i++) {
+            AbstractInsnNode n = ctor.instructions.get(i);
+            if (n instanceof MethodInsnNode && n.getOpcode() == Opcodes.INVOKESPECIAL
+                    && "<init>".equals(((MethodInsnNode) n).name)) return i;
+        }
+        return -1;
+    }
+
+    private static MethodNode buildShellBody(String owner, MethodNode source) {
+        if (source == null || source.instructions == null) {
+            throw new VmpTranslator.UnsupportedOpcodeException(-1, "null shell source");
+        }
+        boolean clinit = "<clinit>".equals(source.name);
+        boolean ctor = "<init>".equals(source.name);
+        if (!clinit && !ctor) {
+            throw new VmpTranslator.UnsupportedOpcodeException(-1, "not a constructor/class initializer");
+        }
+        if (source.tryCatchBlocks != null && !source.tryCatchBlocks.isEmpty()) {
+            throw new VmpTranslator.UnsupportedOpcodeException(-1,
+                    "constructor/class-initializer try/catch is outside V3 shell matrix");
+        }
+        int initIndex = -1;
+        if (ctor) {
+            for (int i = 0; i < source.instructions.size(); i++) {
+                AbstractInsnNode n = source.instructions.get(i);
+                if (n instanceof MethodInsnNode && n.getOpcode() == Opcodes.INVOKESPECIAL
+                        && "<init>".equals(((MethodInsnNode) n).name)) {
+                    initIndex = i;
+                    break;
+                }
+            }
+            if (initIndex < 0) {
+                throw new VmpTranslator.UnsupportedOpcodeException(-1,
+                        "constructor has no super/this <init> call");
+            }
+            for (int i = 0; i <= initIndex; i++) {
+                AbstractInsnNode n = source.instructions.get(i);
+                int op = n.getOpcode();
+                if (op < 0) continue;
+                if (n instanceof LookupSwitchInsnNode || n instanceof TableSwitchInsnNode
+                        || op == Opcodes.JSR || op == Opcodes.RET
+                        || op == Opcodes.MONITORENTER || op == Opcodes.MONITOREXIT) {
+                    throw new VmpTranslator.UnsupportedOpcodeException(op,
+                            "constructor prefix before super/this is not straight-line");
+                }
+                if (n instanceof JumpInsnNode) {
+                    throw new VmpTranslator.UnsupportedOpcodeException(op,
+                            "constructor prefix before super/this has a branch");
+                }
+            }
+        }
+        String bodyDesc = clinit ? "()V"
+                : "(L" + owner.replace('.', '/') + ";" + source.desc.substring(1);
+        String bodyName = clinit ? "$kboxv3$clinit" : "$kboxv3$ctor";
+        MethodNode body = new MethodNode(Opcodes.ASM9,
+                Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
+                bodyName, bodyDesc, null, null);
+        int from = ctor ? initIndex + 1 : 0;
+        Map<LabelNode, LabelNode> labels = new HashMap<>();
+        for (int i = from; i < source.instructions.size(); i++) {
+            AbstractInsnNode n = source.instructions.get(i);
+            if (n instanceof LabelNode) labels.put((LabelNode) n, new LabelNode());
+        }
+        for (int i = from; i < source.instructions.size(); i++) {
+            AbstractInsnNode n = source.instructions.get(i);
+            if (n instanceof FrameNode || n instanceof LineNumberNode) continue;
+            if (n instanceof JumpInsnNode && !labels.containsKey(((JumpInsnNode) n).label)) {
+                throw new VmpTranslator.UnsupportedOpcodeException(n.getOpcode(),
+                        "constructor suffix branches outside shell body");
+            }
+            if (n instanceof LookupSwitchInsnNode) {
+                LookupSwitchInsnNode l = (LookupSwitchInsnNode) n;
+                if (!labels.containsKey(l.dflt) || anyMissing(l.labels, labels)) {
+                    throw new VmpTranslator.UnsupportedOpcodeException(n.getOpcode(),
+                            "constructor suffix switch escapes shell body");
+                }
+            }
+            if (n instanceof TableSwitchInsnNode) {
+                TableSwitchInsnNode l = (TableSwitchInsnNode) n;
+                if (!labels.containsKey(l.dflt) || anyMissing(l.labels, labels)) {
+                    throw new VmpTranslator.UnsupportedOpcodeException(n.getOpcode(),
+                            "constructor suffix switch escapes shell body");
+                }
+            }
+            body.instructions.add(n.clone(labels));
+        }
+        if (body.instructions.size() == 0) body.instructions.add(new InsnNode(Opcodes.RETURN));
+        body.maxLocals = source.maxLocals;
+        body.maxStack = source.maxStack;
+        return body;
+    }
+
+    private static boolean anyMissing(List<LabelNode> labels, Map<LabelNode, LabelNode> map) {
+        for (LabelNode l : labels) if (!map.containsKey(l)) return true;
+        return false;
+    }
+
+    public static boolean isSupportedShell(String owner, MethodNode mn) {
+        try {
+            translateShell(owner, mn, 0);
+            return true;
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
+    public static String shellIneligibilityReason(String owner, MethodNode mn) {
+        try {
+            translateShell(owner, mn, 0);
+            return null;
+        } catch (VmpTranslator.UnsupportedOpcodeException ex) {
+            return ex.getMessage();
+        } catch (RuntimeException ex) {
+            return "shell translation failed: " + ex;
+        }
+    }
+
+    /** Translates a verifier-safe constructor/class-initializer shell body into V3. */
+    public static VmpTranslator.Result translateShell(String owner, MethodNode source,
+                                                       int interleaveStrength) {
+        MethodNode body = buildShellBody(owner, source);
+        return translate(owner, body, interleaveStrength);
+    }
+
     /** Returns a precise V3 rejection reason, or null when the method is eligible. */
     public static String ineligibilityReason(MethodNode mn) {
         try {
@@ -328,7 +494,11 @@ public final class VmpTranslatorV3 {
             }
             if (q instanceof JumpInsnNode || q instanceof LookupSwitchInsnNode
                     || q instanceof TableSwitchInsnNode) return false;
-            if (q instanceof TypeInsnNode && q.getOpcode() == Opcodes.NEW) {
+            int qop = q.getOpcode();
+            if (qop == Opcodes.ATHROW || (qop >= Opcodes.IRETURN && qop <= Opcodes.RETURN)) {
+                return false; // uninitialized object must not reach a terminal instruction
+            }
+            if (q instanceof TypeInsnNode && qop == Opcodes.NEW) {
                 depth++;
                 continue;
             }

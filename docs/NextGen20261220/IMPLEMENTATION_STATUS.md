@@ -6,7 +6,7 @@
 | JNIC packing failure fallback | IMPLEMENTED | code review + JnicOrchestrator paths |
 | CFG graph dispatcher config gate | UNIT_TESTED | CFG tests + config test; fail-closed path uses `ACONST_NULL; ATHROW` (no `NEW` injection) |
 | VMP V3 non-constructor `INVOKESPECIAL` | UNIT_TESTED | `VmpTranslatorV3InvokeSpecialTest` executes super and Interface.super calls via `Lookup.findSpecial` |
-| VMP V3 `NEW`/`<init>` + `INVOKEDYNAMIC` | INTEGRATION_TESTED | `VmpTranslatorV3InvokeSpecialTest` nested-constructor/final-field test, `VmpTranslatorV3IndyTest`, effect matrix V3 coverage `basic 10/10`, `j17 18/18`, `except 4/6` conservative |
+| VMP V3 `NEW`/`<init>` + shell `<init>/<clinit>` + `INVOKEDYNAMIC` | INTEGRATION_TESTED | `VmpTranslatorV3InvokeSpecialTest` nested-constructor/final-field test, `VmpTranslatorV3IndyTest`, effect matrix V3 coverage `basic 10/10`, `j17 18/18`, `except 6/6` |
 | Pump config namespace | UNIT_TESTED | `PumpConfigTest` |
 | Pump analysis / transform orchestration | UNIT_TESTED | `PumpTechnologyIntegrationTest`, `PumpTransformTest` (includes SARE behavioral differential, CGO dispatcher and frame serialization) |
 | HTML/Swing UI refresh + live reports | IMPLEMENTED | Maven compile; no headless screenshot runner |

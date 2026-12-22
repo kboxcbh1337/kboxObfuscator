@@ -60,6 +60,24 @@ public class JnicV4TypedAbiTest {
         return out;
     }
 
+    @Test public void asciiStagingPreservesSiblingQuoteIncludeForNativeCompile() throws Exception {
+        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) return;
+        Path nonAscii = Files.createTempDirectory("kbox-stage-zh-").resolve("工作目录");
+        Files.createDirectories(nonAscii);
+        Path main = nonAscii.resolve("main.c");
+        Path sibling = nonAscii.resolve("helper.h");
+        Path output = nonAscii.resolve("out");
+        Files.createDirectories(output);
+        Files.write(sibling, ("static int kbox_stage_helper_value(void) { return 42; }\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(main, ("#include \"jni.h\"\n#include \"helper.h\"\n"
+                + "JNIEXPORT jint JNICALL Java_stage_Test_value(JNIEnv* e, jclass c) { return kbox_stage_helper_value(); }\n")
+                .getBytes(StandardCharsets.UTF_8));
+        NativeCompiler compiler = new NativeCompiler("gcc");
+        NativeCompiler.Result r = compiler.compile(main, output, "stage_test");
+        assertTrue("compile failed: " + r.log, r.success);
+        assertNotNull(r.library);
+    }
+
     @Test public void validatesTypedMetadataAndRejectsUnsafeFrames() {
         MethodNode valid = method("typed", "(ZJFD Ljava/lang/Object;)V".replace(" ", ""),
                 Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, 7, 8,

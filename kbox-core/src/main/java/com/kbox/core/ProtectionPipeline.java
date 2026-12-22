@@ -1467,14 +1467,16 @@ public final class ProtectionPipeline {
                         KBoxLog.warn("vmp", "V3 VMP rejected for " + key + ": BrainfuckShield requires ISA 1");
                         continue;
                     }
-                    String ineligible = v3Ineligible(mn);
+                    String ineligible = v3Ineligible(cn, mn);
                     if (ineligible != null) {
                         coverage.addUnsupported(key, ineligible);
                         KBoxLog.warn("vmp", "Method not V3 VMP-supported: " + key + " (" + ineligible + ")");
                         continue;
                     }
                     try {
-                        VmpTranslator.Result r = VmpTranslatorV3.translate(cn.name, mn, cfg.getVmpInterleave());
+                        VmpTranslator.Result r = (mn.name.equals("<init>") || mn.name.equals("<clinit>"))
+                                ? VmpTranslatorV3.translateShell(cn.name, mn, cfg.getVmpInterleave())
+                                : VmpTranslatorV3.translate(cn.name, mn, cfg.getVmpInterleave());
                         if (r.isaVersion != VmpOpV3.VERSION) {
                             throw new IllegalStateException("VmpTranslatorV3 returned ISA " + r.isaVersion);
                         }
@@ -1564,14 +1566,17 @@ public final class ProtectionPipeline {
         }
     }
 
-    private static String v3Ineligible(MethodNode mn) {
-        if (mn.name.equals("<init>") || mn.name.equals("<clinit>")) {
-            return "constructors and class initializers are not virtualized by V3";
-        }
+    private static String v3Ineligible(ClassNode cn, MethodNode mn) {
         if ((mn.access & (org.objectweb.asm.Opcodes.ACC_NATIVE | org.objectweb.asm.Opcodes.ACC_ABSTRACT)) != 0) {
             return "native/abstract method has no Code attribute";
         }
         try {
+            if ("<init>".equals(mn.name) || "<clinit>".equals(mn.name)) {
+                if ("<clinit>".equals(mn.name) && VmpTranslatorV3.hasStaticFinalWrite(cn, mn)) {
+                    return "V3 class-initializer static-final writes remain unsupported";
+                }
+                return VmpTranslatorV3.shellIneligibilityReason(cn.name, mn);
+            }
             return VmpTranslatorV3.ineligibilityReason(mn);
         } catch (Throwable t) {
             return "V3 support analysis failed: " + t.getClass().getSimpleName() + ": " + t.getMessage();

@@ -157,6 +157,25 @@ public final class NativeCompiler {
                 stageDir = createAsciiStageDir();
                 stageSrc = stageDir.resolve("source.c");
                 Files.copy(cSource, stageSrc, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                // Preserve sibling C headers/sources needed by quote includes
+                // (kbox_bf_loader.c #includes "kbox_reflect_loader.c").  The
+                // compiler receives an ASCII-only staged path when the workspace
+                // itself contains CJK or other non-ASCII characters.
+                Path srcParent = cSource.toAbsolutePath().getParent();
+                if (srcParent != null && Files.isDirectory(srcParent)) {
+                    try (java.util.stream.Stream<Path> siblings = Files.list(srcParent)) {
+                        for (Path sibling : siblings.collect(java.util.stream.Collectors.toList())) {
+                            if (!Files.isRegularFile(sibling)) continue;
+                            String name = sibling.getFileName().toString();
+                            if (name.equals(cSource.getFileName().toString())) continue;
+                            String lower = name.toLowerCase(Locale.ROOT);
+                            if (lower.endsWith(".c") || lower.endsWith(".h")) {
+                                Files.copy(sibling, stageDir.resolve(name),
+                                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            }
+                        }
+                    }
+                }
                 stageLib = stageDir.resolve(libFileName(libName));
             }
         } catch (IOException e) {
@@ -272,17 +291,7 @@ public final class NativeCompiler {
     }
 
     private static void cleanupStage(Path stageDir) {
-        if (stageDir == null) return;
-        try {
-            Files.deleteIfExists(stageDir.resolve("source.c"));
-            Files.deleteIfExists(stageDir.resolve("kbox_native.dll"));
-            Files.deleteIfExists(stageDir.resolve("libkbox_native.so"));
-            Files.deleteIfExists(stageDir.resolve("libkbox_native.dylib"));
-            Files.deleteIfExists(stageDir.resolve("kbox_vmp.dll"));
-            Files.deleteIfExists(stageDir.resolve("libkbox_vmp.so"));
-            Files.deleteIfExists(stageDir.resolve("libkbox_vmp.dylib"));
-            Files.deleteIfExists(stageDir);
-        } catch (Exception ignored) {}
+        cleanupStageDir(stageDir);
     }
 
 

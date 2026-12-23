@@ -10,7 +10,8 @@
 - Brainfuck boot runtime now injects `ChaCha20Poly1305$PolyState`, `KbnlCodec$Opened` and blob `KboxIndy`, fixing `UnsatisfiedLinkError` caused by missing nested runtime class.
 - Non-BF native-crypto and VMP V2/V3 runtime injection paths also include the nested AEAD/stream classes.
 - `NativeCompiler` copies sibling `.c`/`.h` files into ASCII-only staging directories, fixing GCC `kbox_reflect_loader.c: No such file or directory` on non-ASCII workspaces.
-- VMP V3 constructor matching now rejects terminal instructions inside an unmatched `NEW` window, lifting the `except` fixture to `6/6 (100%)`.
+- VMP V3 constructor matching now rejects terminal instructions inside an unmatched `NEW` window, lifting the `except` fixture to `6/6 (100%)`. The constructor this/super boundary is now proven from a value-model scan of local 0 instead of owner-string matching (`super(new Base())` nested allocations are skipped).
+- V3 shell injection now processes `<clinit>` before ordinary methods in the same class, so the clinit shell reset no longer erases earlier `$vmpv3m_*` metadata initialization; covered by `PumpPipelineIntegrationTest#v3ClinitAndOrdinaryMethodCoexistInOneClass`.
 
 ### Verification
 - Real `Helloworld` maximum BF+VMP+JNIC JAR protected with `helloworld-max.conf` and runs on JDK 17 (`HelloWorld`).
@@ -37,7 +38,7 @@
 - `tools/effect-eval/run.ps1`: 48/48 PASS (12 fixtures × 4 profiles).
 - `tools/diff-e2e/run.ps1`: 4/4 PASS.
 - `tools/compat-matrix/run.ps1`: JDK 8/17/21/25 = 4/4 PASS on Windows x86-64.
-- Remaining boundaries: Linux/macOS/ARM64/Android native execution BLOCKED/UNSUPPORTED on this host; two complex exception `NEW` shapes remain conservative fallbacks.
+- Remaining boundaries: Linux/macOS/ARM64/Android native execution BLOCKED/UNSUPPORTED on this host; constructor/class-initializer violations (static-final writes, try/catch, non-straight-line prefix, unsupported frame, unprovable this/super boundary) remain explicit conservative fallbacks with recorded reasons.
 
 ## NextGen20261220 — 2026-12-20 (Maven version NextGen20261220)
 

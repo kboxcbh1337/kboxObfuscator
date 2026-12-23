@@ -1475,7 +1475,7 @@ public final class ProtectionPipeline {
                     }
                     try {
                         VmpTranslator.Result r = (mn.name.equals("<init>") || mn.name.equals("<clinit>"))
-                                ? VmpTranslatorV3.translateShell(cn.name, mn, cfg.getVmpInterleave())
+                                ? VmpTranslatorV3.translateShell(cn.name, cn.superName, mn, cfg.getVmpInterleave())
                                 : VmpTranslatorV3.translate(cn.name, mn, cfg.getVmpInterleave());
                         if (r.isaVersion != VmpOpV3.VERSION) {
                             throw new IllegalStateException("VmpTranslatorV3 returned ISA " + r.isaVersion);
@@ -1575,7 +1575,7 @@ public final class ProtectionPipeline {
                 if ("<clinit>".equals(mn.name) && VmpTranslatorV3.hasStaticFinalWrite(cn, mn)) {
                     return "V3 class-initializer static-final writes remain unsupported";
                 }
-                return VmpTranslatorV3.shellIneligibilityReason(cn.name, mn);
+                return VmpTranslatorV3.shellIneligibilityReason(cn.name, cn.superName, mn);
             }
             return VmpTranslatorV3.ineligibilityReason(mn);
         } catch (Throwable t) {

@@ -541,6 +541,14 @@ public final class VmpMethodInjector {
 
         @SuppressWarnings("unchecked")
         java.util.List<MethodNode> snapshot = new java.util.ArrayList<>(cn.methods);
+        // V3 method metadata is initialized by prepending code to the class
+        // <clinit>. The <clinit> shell itself clears that method before
+        // re-installing its own metadata prefix, so it must be injected before
+        // any ordinary method/constructor in the same class. Otherwise the
+        // earlier method's $vmpv3m_* initialization is erased and its first
+        // invocation fails with a null method descriptor.
+        snapshot.sort((a, b) -> Boolean.compare("<clinit>".equals(b.name),
+                "<clinit>".equals(a.name)));
         int idx = 0;
         boolean rollback = false;
         String failedKey = null;
@@ -636,7 +644,7 @@ public final class VmpMethodInjector {
                 if ("<clinit>".equals(mn.name) && VmpTranslatorV3.hasStaticFinalWrite(cn, mn)) {
                     return "V3 class-initializer static-final writes remain unsupported";
                 }
-                String reason = VmpTranslatorV3.shellIneligibilityReason(cn.name, mn);
+                String reason = VmpTranslatorV3.shellIneligibilityReason(cn.name, cn.superName, mn);
                 return reason == null ? null : "V3 shell ineligible: " + reason;
             }
             String reason = VmpTranslatorV3.ineligibilityReason(mn);
@@ -899,7 +907,7 @@ public final class VmpMethodInjector {
     /** Injects a constructor shell + extracted V3 body method. */
     private void injectV3ConstructorShell(ClassNode cn, MethodNode ctor,
                                           VmpTranslator.Result bodyResult, int idx) throws IOException {
-        MethodNode body = VmpTranslatorV3.constructorBodyNode(cn.name, ctor);
+        MethodNode body = VmpTranslatorV3.constructorBodyNode(cn.name, cn.superName, ctor);
         if (body == null) throw new KBoxException("constructor shell extraction failed");
         String bodyName = "$kboxv3ctor_" + idx;
         body.name = bodyName;
@@ -914,7 +922,7 @@ public final class VmpMethodInjector {
         for (AbstractInsnNode n = ctor.instructions.getFirst(); n != null; n = n.getNext()) {
             if (n instanceof LabelNode) labelMap.put((LabelNode) n, new LabelNode());
         }
-        int initIndex = VmpTranslatorV3.findConstructorInitCall(ctor);
+        int initIndex = VmpTranslatorV3.findConstructorInitCall(ctor, cn.name, cn.superName);
         if (initIndex < 0) throw new KBoxException("constructor shell prefix missing");
         for (int i = 0; i <= initIndex; i++) {
             AbstractInsnNode n = ctor.instructions.get(i);
@@ -934,8 +942,12 @@ public final class VmpMethodInjector {
         ctor.instructions.clear();
         if (ctor.tryCatchBlocks != null) ctor.tryCatchBlocks.clear();
         ctor.instructions.add(shell);
-        ctor.maxLocals = Math.max(ctor.maxLocals, slot);
-        ctor.maxStack = Math.max(ctor.maxStack, 2 + args.length);
+        int argSlots = 0;
+        for (Type t : args) argSlots += t.getSize();
+        ctor.maxLocals = Math.max(ctor.maxLocals, 1 + argSlots);
+        // The verifier-visible shell pushes receiver + every constructor
+        // argument before INVOKESTATIC body. Category-2 args occupy two slots.
+        ctor.maxStack = Math.max(ctor.maxStack, 1 + argSlots);
     }
 
     /** Injects a class-initializer shell + extracted V3 static body method. */

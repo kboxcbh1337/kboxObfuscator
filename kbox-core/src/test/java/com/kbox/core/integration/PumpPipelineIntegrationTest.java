@@ -120,6 +120,49 @@ public class PumpPipelineIntegrationTest {
     }
 
 
+    /**
+     * NextGen20261220: class-initializer shells prepend V3 metadata to the
+     * real <clinit>. The injector must therefore process <clinit> first;
+     * otherwise a previously injected ordinary method's metadata init is
+     * erased when the clinit shell clears the method.
+     */
+    @Test public void v3ClinitAndOrdinaryMethodCoexistInOneClass() throws Exception {
+        Path tmp = Files.createTempDirectory("kbox-v3-clinit-order-");
+        Path src = tmp.resolve("src"), classes = tmp.resolve("classes");
+        Files.createDirectories(src); Files.createDirectories(classes);
+        String code = "public class V3Order {"
+                + " static int base;"
+                + " static { base = 40; }"
+                + " static int answer() { return base + 2; }"
+                + " public static void main(String[] a) { System.out.println(answer() + \":\" + base); }"
+                + "}";
+        Path f = src.resolve("V3Order.java");
+        Files.write(f, code.getBytes(StandardCharsets.UTF_8));
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "--release", "8", "-d", classes.toString(), f.toString()));
+        Path in = tmp.resolve("in.jar"), out = tmp.resolve("out.jar");
+        writeJar(in, classes, "V3Order");
+        ProtectionConfig cfg = new ProtectionConfig();
+        cfg.setRenameIdentifiers(false); cfg.setEncryptStrings(false);
+        cfg.setObfuscateControlFlow(false); cfg.setObfuscateConstants(false);
+        cfg.setEnableVmp(true); cfg.setVmpIsa(3);
+        cfg.getVmpMethods().add("V3Order#<clinit>#()V");
+        cfg.getVmpMethods().add("V3Order#answer#()I");
+        cfg.setBrainfuckShield(false); cfg.setEnableJnic(false);
+        cfg.setEncryptClasses(false); cfg.setObfuscateResources(false);
+        cfg.setShrink(false); cfg.setOptimize(false); cfg.setAntiDecompilerLevel(0);
+        cfg.setAntiDebug(false); cfg.setIntegrityCheck(false); cfg.setSilentShield(false);
+        cfg.setAutoAdaptMinecraft(false); cfg.setMainClass("V3Order");
+        new ProtectionPipeline(in, out, cfg, tmp.resolve("work")).run();
+        assertEquals("42:40", run(out));
+        assertEquals(run(in), run(out));
+        String coverage = new String(Files.readAllBytes(tmp.resolve("work").resolve("vmp-coverage.txt")),
+                StandardCharsets.UTF_8);
+        assertTrue(coverage, coverage.contains("injected           : 2"));
+        assertTrue(coverage, coverage.contains("V3Order#<clinit>#()V"));
+        assertTrue(coverage, coverage.contains("V3Order#answer#()I"));
+    }
+
     @Test public void brainfuckLoaderKeepsNativeCryptoNestedRuntimeClassesAndIndy()
             throws Exception {
         Path tmp = Files.createTempDirectory("kbox-bf-e2e-");

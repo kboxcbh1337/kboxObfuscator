@@ -21,7 +21,7 @@ Measured on the 12-fixture effect matrix after V3 `NEW`/`<init>`, `INVOKEDYNAMIC
 
 Verification notes:
 
-- `NEW` records allocate a typed `V3Alloc` token after `Class.forName` initialization; the matching `<init>` record constructs the real instance once and atomically rewrites live token registers. Direct bodies named `<init>`/`<clinit>` remain excluded.
+- `NEW` records allocate a typed `V3Alloc` token after `Class.forName` initialization; the matching `<init>` record constructs the real instance once and atomically rewrites live token registers. Bounded `<init>/<clinit>` bodies are virtualized via verifier-safe shell splitting; remaining boundary shapes are reported as UNSUPPORTED.
 - `INVOKEDYNAMIC` emits a V3 record with Base64 metadata consumed by `JnicIndy`; ASM field-handle descriptors are resolved separately from method descriptors.
 - `VmpTranslatorV3InvokeSpecialTest`, `VmpTranslatorV3IndyTest`, `VmpPipelineIntegrationTest` and the full 48-row effect matrix pass.
-- `VmpTranslatorV3` now rejects terminal instructions in an unmatched `NEW` window, allowing the two complex exception fixture methods to translate safely (`except 6/6`). Direct bodies named `<init>`/`<clinit>` remain explicitly UNSUPPORTED because of verifier/uninitialized-this/class-init semantics; no silent miscompilation occurs.
+- `VmpTranslatorV3` now rejects terminal instructions in an unmatched `NEW` window, allowing the two complex exception fixture methods to translate safely (`except 6/6`). Bounded `<init>/<clinit>` bodies are virtualized via verifier-safe shell splitting; remaining boundary shapes (static-final `<clinit>` writes, try/catch, non-straight-line prefixes, unprovable this/super boundaries, unsupported frames) remain explicit UNSUPPORTED fallbacks; no silent miscompilation occurs.

@@ -205,14 +205,24 @@ public class VmpTranslatorV3InvokeSpecialTest {
                     if ("<clinit>".equals(mn.name) && VmpTranslatorV3.hasStaticFinalWrite(node, mn)) continue;
                     String key = node.name + "#" + mn.name + "#" + mn.desc;
                     if (mn.name.equals("<init>") || mn.name.equals("<clinit>")) {
-                        String r = VmpTranslatorV3.shellIneligibilityReason(node.name, mn);
+                        String r = VmpTranslatorV3.shellIneligibilityReason(node.name, node.superName, mn);
                         if (r != null) continue;
-                        planned.put(key, VmpTranslatorV3.translateShell(node.name, mn, 0));
+                        planned.put(key, VmpTranslatorV3.translateShell(node.name, node.superName, mn, 0));
                     }
                 }
             }
         }
         assertTrue("expected constructor/clinit shell plans", planned.size() >= 2);
+        // The constructor shell must locate the direct super/this boundary,
+        // not an inner allocation argument constructor.
+        for (ClassNode node : graph.getClasses().values()) {
+            for (MethodNode mn : node.methods) {
+                if (!"<init>".equals(mn.name)) continue;
+                int boundary = VmpTranslatorV3.findConstructorInitCall(mn, node.name, node.superName);
+                assertTrue("constructor boundary missing for " + node.name,
+                        boundary >= 0);
+            }
+        }
         synchronized (ProtectionPipeline.class) {
             try (BuildStateScope scope = new BuildStateScope()) {
                 byte[] seed = new byte[32];
@@ -247,5 +257,118 @@ public class VmpTranslatorV3InvokeSpecialTest {
     }
 
     private static final class V3ShellFixtureHolder { }
+
+    /**
+     * NextGen20261220: the constructor boundary must be proven from the
+     * uninitialized-this token, not from an owner string. In
+     * {@code super(new Base(x))} the first INVOKESPECIAL <init> has owner
+     * Base (== superName) but initializes a fresh NEW; only the second call
+     * consumes local 0 and is the verifier boundary.
+     */
+    @Test public void v3ConstructorBoundarySkipsNestedAllocationWithMatchingOwner() throws Exception {
+        Path tmp = Files.createTempDirectory("kbox-v3-ctor-boundary-");
+        Path src = tmp.resolve("V3CtorBoundaryFixture.java");
+        Path classes = tmp.resolve("classes");
+        Files.createDirectories(classes);
+        String code = ""
+                + "public class V3CtorBoundaryFixture {\n"
+                + "  static class Base {\n"
+                + "    int v;\n"
+                + "    Base(int x) { v = x + 100; }\n"
+                + "    Base(Base o) { v = o.v * 2; }\n"
+                + "  }\n"
+                + "  static class Child extends Base {\n"
+                + "    int extra;\n"
+                + "    Child() { super(new Base(3)); extra = 7; }\n"
+                + "    Child(int x) { super(new Base(x)); extra = 9; }\n"
+                + "    Child(long a, double b, int c) { super(new Base((int) a + (int) b + c)); extra = 5; }\n"
+                + "    int sum() { return v + extra; }\n"
+                + "  }\n"
+                + "  public static int run(int x) { return new Child(x).sum(); }\n"
+                + "  public static int runDefault() { return new Child().sum(); }\n"
+                + "  public static int runWide(long a, double b, int c) { return new Child(a, b, c).sum(); }\n"
+                + "}\n";
+        Files.write(src, code.getBytes("UTF-8"));
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "--release", "8", "-nowarn", "-d", classes.toString(), src.toString()));
+        ClassGraph graph = new ClassGraph();
+        for (Path p : Files.newDirectoryStream(classes, "*.class")) {
+            byte[] bytes = Files.readAllBytes(p);
+            ClassNode node = new ClassNode();
+            new ClassReader(bytes).accept(node, 0);
+            graph.addClass(node.name, node, bytes);
+        }
+        ClassNode child = graph.getClasses().get("V3CtorBoundaryFixture$Child");
+        assertNotNull(child);
+        int ctorCount = 0;
+        for (MethodNode mn : child.methods) {
+            if (!"<init>".equals(mn.name)) continue;
+            ctorCount++;
+            int boundary = VmpTranslatorV3.findConstructorInitCall(mn, child.name, child.superName);
+            assertTrue("boundary missing for " + mn.desc, boundary >= 0);
+            // the chosen boundary must be the outer Base(Base) call, i.e. the
+            // last INVOKESPECIAL <init> in the straight-line prefix.
+            int lastInit = -1;
+            for (int i = 0; i < mn.instructions.size(); i++) {
+                org.objectweb.asm.tree.AbstractInsnNode n = mn.instructions.get(i);
+                if (n instanceof org.objectweb.asm.tree.MethodInsnNode
+                        && n.getOpcode() == org.objectweb.asm.Opcodes.INVOKESPECIAL
+                        && "<init>".equals(((org.objectweb.asm.tree.MethodInsnNode) n).name)) {
+                    lastInit = i;
+                }
+            }
+            assertEquals("boundary must be the outer this/super call for " + mn.desc,
+                    lastInit, boundary);
+        }
+        assertEquals(3, ctorCount);
+
+        Map<String, VmpTranslator.Result> planned = new HashMap<>();
+        for (MethodNode mn : child.methods) {
+            if (!"<init>".equals(mn.name)) continue;
+            String reason = VmpTranslatorV3.shellIneligibilityReason(
+                    child.name, child.superName, mn);
+            assertNull("unexpected shell rejection for " + mn.desc + ": " + reason, reason);
+            planned.put(child.name + "#" + mn.name + "#" + mn.desc,
+                    VmpTranslatorV3.translateShell(child.name, child.superName, mn, 0));
+        }
+        synchronized (ProtectionPipeline.class) {
+            try (BuildStateScope scope = new BuildStateScope()) {
+                byte[] seed = new byte[32];
+                Arrays.fill(seed, (byte) 0x42);
+                HardwareKeyRing.attachBuildSeed(seed);
+                VmpMethodInjector injector = new VmpMethodInjector();
+                Map<String, byte[]> transformed = new HashMap<>();
+                for (ClassNode node : graph.getClasses().values()) {
+                    injector.rewrite(node, planned);
+                    ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+                        @Override protected ClassLoader getClassLoader() { return getClass().getClassLoader(); }
+                    };
+                    node.accept(cw);
+                    transformed.put(node.name.replace('/', '.'), cw.toByteArray());
+                }
+                ClassLoader loader = new ClassLoader(V3CtorBoundaryHolder.class.getClassLoader()) {
+                    @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+                        byte[] bytes = transformed.get(name);
+                        if (bytes == null) return super.findClass(name);
+                        return defineClass(name, bytes, 0, bytes.length);
+                    }
+                };
+                Class<?> loaded = loader.loadClass("V3CtorBoundaryFixture");
+                java.lang.reflect.Method run = loaded.getDeclaredMethod("run", int.class);
+                java.lang.reflect.Method runDefault = loaded.getDeclaredMethod("runDefault");
+                java.lang.reflect.Method runWide = loaded.getDeclaredMethod("runWide", long.class, double.class, int.class);
+                run.setAccessible(true); runDefault.setAccessible(true); runWide.setAccessible(true);
+                for (int x : new int[]{-3, 0, 5, 17}) {
+                    assertEquals("x=" + x, (x + 100) * 2 + 9,
+                            ((Integer) run.invoke(null, x)).intValue());
+                }
+                assertEquals(103 * 2 + 7, ((Integer) runDefault.invoke(null)).intValue());
+                assertEquals((((int) 7L + (int) 1.5d + 4) + 100) * 2 + 5,
+                        ((Integer) runWide.invoke(null, 7L, 1.5d, 4)).intValue());
+            }
+        }
+    }
+
+    private static final class V3CtorBoundaryHolder { }
 
 }

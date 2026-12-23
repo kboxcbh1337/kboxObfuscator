@@ -38,9 +38,9 @@
 
 - Preserved per-method encrypted KBX3 containers with independent ISA/register model from V2 stack model.
 - Kept lowering for switch and 1–2 dimensional multi-array operations; unsupported operations fall back and are reported.
-- Added non-constructor `INVOKESPECIAL` support: the stub class binds a `MethodHandles.Lookup` created from its own `<clinit>`, and the interpreter executes `Lookup.findSpecial` for `super.method()` and `Interface.super.method()`. Direct virtualized bodies named `<init>`/`<clinit>` remain rejected, while ordinary-method allocation uses verifier-safe `NEW`/`CONSTRUCTOR` records.
+- Added non-constructor `INVOKESPECIAL` support: the stub class binds a `MethodHandles.Lookup` created from its own `<clinit>`, and the interpreter executes `Lookup.findSpecial` for `super.method()` and `Interface.super.method()`. Bounded shell-split `<init>`/`<clinit>` virtualization is supported (the verifier-visible shell remains and the post-super/post-metadata body runs in a synthetic V3 method); ordinary-method allocation uses verifier-safe `NEW`/`CONSTRUCTOR` records.
 - Pipeline integration test protects and executes a real app with V3 methods.
-- Ordinary-method `NEW` + matching `<init>` lowering (`V3Alloc`/`SemanticConstructor`) preserves class initialization, nested constructor chaining and final fields; `INVOKEDYNAMIC` resolves through `JnicIndy`. Effect matrix V3 coverage is now 10/10 basic, 18/18 j17, 10/10 inner, 1/1 serial, 6/6 except; direct `<init>/<clinit>` bodies remain explicitly UNSUPPORTED.
+- Ordinary-method `NEW` + matching `<init>` lowering (`V3Alloc`/`SemanticConstructor`) preserves class initialization, nested constructor chaining and final fields; `INVOKEDYNAMIC` resolves through `JnicIndy`. Effect matrix V3 coverage is now 10/10 basic, 18/18 j17, 10/10 inner, 1/1 serial, 6/6 except; bounded shell-split `<init>/<clinit>` bodies are supported; static-final `<clinit>` writes, try/catch, non-straight-line prefixes, unprovable this/super boundaries and unsupported frames remain explicit UNSUPPORTED fallbacks.
 
 ### 2.3 CFG
 
@@ -76,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\diff-e2e\run.ps1 -Prof
 
 Observed in this workspace:
 
-- `mvn test`: 28 suites, 126 tests, 0 failures, 0 errors, 0 skipped (includes JNIC V4 native compile/run test, VMP V3 `NEW`/`<init>` and `INVOKEDYNAMIC` tests, Minecraft mod adaptation and pump tests).
+- `mvn test` on the final NextGen20261220 code: 128 tests, 0 failures, 0 errors, 0 skipped (includes JNIC V4 native compile/run test, VMP V3 `NEW`/`<init>`, shell-split `<init>/<clinit>`, `INVOKEDYNAMIC`, Minecraft mod adaptation and pump tests). Final re-verification evidence: effect-eval 48/48, diff-e2e 4/4, compat-matrix 4/4 (JDK 8/17/21/25), real `Helloworld.jar` re-protected with the final build and run on JDK 17 -> `HelloWorld`, exit 0.
 - Reactor compile/package: success.
 - Differential e2e: 4 profiles passed (vmp-only, combo, jnic-v4, pump); original and protected output identical:
   `-1,10,11,12,13,-1,|7,8,9,0|30,0|hello`.

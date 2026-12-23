@@ -301,26 +301,282 @@ public final class VmpTranslatorV3 {
      * {@code ()V} program.
      */
     public static MethodNode constructorBodyNode(String owner, MethodNode ctor) {
+        return constructorBodyNode(owner, null, ctor);
+    }
+
+    public static MethodNode constructorBodyNode(String owner, String superName, MethodNode ctor) {
         if (ctor == null || !"<init>".equals(ctor.name)) return null;
-        try { return buildShellBody(owner, ctor); } catch (RuntimeException ex) { return null; }
+        try { return buildShellBody(owner, superName, ctor); } catch (RuntimeException ex) { return null; }
     }
 
     public static MethodNode clinitBodyNode(String owner, MethodNode clinit) {
         if (clinit == null || !"<clinit>".equals(clinit.name)) return null;
-        try { return buildShellBody(owner, clinit); } catch (RuntimeException ex) { return null; }
+        try { return buildShellBody(owner, null, clinit); } catch (RuntimeException ex) { return null; }
     }
 
+    /**
+     * Locates the verifier-required constructor call with a conservative
+     * uninitialized-object provenance scan. It never guesses from an owner
+     * string alone: every ALOAD 0 carries a distinct this-token, every NEW
+     * carries a distinct new-token, and only the INVOKESPECIAL whose receiver
+     * is the this-token is accepted. Nested allocations such as
+     * {@code super(new Base())} therefore consume their own new-token and are
+     * skipped. Only a straight-line prefix is modelled; an unmodelled
+     * instruction, branch or ambiguity returns -1 so the shell is reported
+     * UNSUPPORTED and the original bytecode is kept.
+     */
+    public static int findConstructorInitCall(MethodNode ctor, String ownerName, String superName) {
+        return findConstructorInitCall(ctor, ownerName, superName, true);
+    }
+
+    /**
+     * Backward-compatible owner-less overload. It runs the same
+     * uninitialized-this provenance scan but cannot verify the this/super
+     * owner, so it accepts only a receiver that is provably local 0.
+     */
     public static int findConstructorInitCall(MethodNode ctor) {
+        return findConstructorInitCall(ctor, null, null, false);
+    }
+
+    private static int findConstructorInitCall(MethodNode ctor, String ownerName,
+                                               String superName, boolean requireOwner) {
         if (ctor == null || ctor.instructions == null) return -1;
+        final String THIS = "this";
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+        java.util.HashMap<Integer, String> locals = new java.util.HashMap<>();
+        // Java verifier semantics: at the entry of <init> local 0 holds
+        // "uninitializedThis". ALOAD 0 is modelled as THIS; every NEW pushes
+        // a distinct new-token. Consequently super(new Base()) consumes the
+        // new-token and is not mistaken for the this/super boundary.
+        int newSeq = 0;
         for (int i = 0; i < ctor.instructions.size(); i++) {
             AbstractInsnNode n = ctor.instructions.get(i);
-            if (n instanceof MethodInsnNode && n.getOpcode() == Opcodes.INVOKESPECIAL
-                    && "<init>".equals(((MethodInsnNode) n).name)) return i;
+            int op = n.getOpcode();
+            if (op < 0) continue;
+            if (n instanceof JumpInsnNode || n instanceof LookupSwitchInsnNode
+                    || n instanceof TableSwitchInsnNode
+                    || op == Opcodes.JSR || op == Opcodes.RET
+                    || op == Opcodes.RETURN || op == Opcodes.ATHROW
+                    || (op >= Opcodes.IRETURN && op <= Opcodes.ARETURN)) {
+                return -1;
+            }
+            if (n instanceof TypeInsnNode && op == Opcodes.NEW) {
+                stack.push("new" + (newSeq++) + ":" + ((TypeInsnNode) n).desc);
+                continue;
+            }
+            if (n instanceof InsnNode) {
+                int st = stackOp(op, stack);
+                if (st < 0) return -1;
+                if (st > 0) continue;
+            }
+            if (n instanceof VarInsnNode) {
+                VarInsnNode v = (VarInsnNode) n;
+                if (op >= Opcodes.ILOAD && op <= Opcodes.ALOAD) {
+                    String t = v.var == 0 && op == Opcodes.ALOAD ? THIS : locals.get(v.var);
+                    stack.push(t == null ? ("?" + v.var) : t);
+                    continue;
+                }
+                if (op >= Opcodes.ISTORE && op <= Opcodes.ASTORE) {
+                    if (stack.isEmpty()) return -1;
+                    locals.put(v.var, stack.pop());
+                    continue;
+                }
+                return -1;
+            }
+            if (op >= Opcodes.ICONST_M1 && op <= Opcodes.ICONST_5) { stack.push("const"); continue; }
+            if ((op >= Opcodes.LCONST_0 && op <= Opcodes.LCONST_1)
+                    || (op >= Opcodes.FCONST_0 && op <= Opcodes.FCONST_2)
+                    || (op >= Opcodes.DCONST_0 && op <= Opcodes.DCONST_1)
+                    || n instanceof LdcInsnNode || n instanceof IntInsnNode) {
+                stack.push("const");
+                continue;
+            }
+            if (n instanceof FieldInsnNode) {
+                if (op == Opcodes.GETSTATIC) { stack.push("static"); continue; }
+                if (op == Opcodes.GETFIELD) {
+                    if (stack.isEmpty()) return -1;
+                    stack.pop(); stack.push("field"); continue;
+                }
+                if (op == Opcodes.PUTSTATIC) {
+                    if (stack.isEmpty()) return -1;
+                    stack.pop(); continue;
+                }
+                if (op == Opcodes.PUTFIELD) {
+                    if (stack.size() < 2) return -1;
+                    stack.pop(); stack.pop(); continue;
+                }
+                return -1;
+            }
+            if (n instanceof TypeInsnNode) {
+                if (op == Opcodes.CHECKCAST) {
+                    if (stack.isEmpty()) return -1;
+                    String v = stack.pop(); stack.push(v); continue;
+                }
+                if (op == Opcodes.INSTANCEOF) {
+                    if (stack.isEmpty()) return -1;
+                    stack.pop(); stack.push("int"); continue;
+                }
+                if (op == Opcodes.ANEWARRAY || op == Opcodes.NEWARRAY) {
+                    if (stack.isEmpty()) return -1;
+                    stack.pop(); stack.push("arr"); continue;
+                }
+                return -1;
+            }
+            if (n instanceof MultiANewArrayInsnNode) {
+                MultiANewArrayInsnNode ma = (MultiANewArrayInsnNode) n;
+                if (stack.size() < ma.dims) return -1;
+                for (int k = 0; k < ma.dims; k++) stack.pop();
+                stack.push("arr");
+                continue;
+            }
+            if (n instanceof org.objectweb.asm.tree.InvokeDynamicInsnNode) {
+                org.objectweb.asm.tree.InvokeDynamicInsnNode indy =
+                        (org.objectweb.asm.tree.InvokeDynamicInsnNode) n;
+                int values = Type.getArgumentTypes(indy.desc).length;
+                if (stack.size() < values) return -1;
+                for (int k = 0; k < values; k++) stack.pop();
+                if (Type.getReturnType(indy.desc).getSort() != Type.VOID) stack.push("call");
+                continue;
+            }
+            if (!(n instanceof MethodInsnNode)) return -1;
+            MethodInsnNode m = (MethodInsnNode) n;
+            if (op != Opcodes.INVOKESPECIAL || !"<init>".equals(m.name)) {
+                int values = Type.getArgumentTypes(m.desc).length
+                        + (op == Opcodes.INVOKESTATIC ? 0 : 1);
+                if (stack.size() < values) return -1;
+                for (int k = 0; k < values; k++) stack.pop();
+                if (Type.getReturnType(m.desc).getSort() != Type.VOID) stack.push("call");
+                continue;
+            }
+            int argv = Type.getArgumentTypes(m.desc).length;
+            if (stack.size() < argv + 1) return -1;
+            for (int k = 0; k < argv; k++) stack.pop();
+            String receiver = stack.pop();
+            if (receiver != null && receiver.startsWith("new") && receiver.endsWith(":" + m.owner)) {
+                replaceToken(stack, locals, receiver, "init:" + m.owner);
+                continue;
+            }
+            if (THIS.equals(receiver)) {
+                if (requireOwner && !m.owner.equals(ownerName)
+                        && (superName == null || !m.owner.equals(superName))) {
+                    return -1;
+                }
+                return i;
+            }
+            return -1;
         }
         return -1;
     }
 
-    private static MethodNode buildShellBody(String owner, MethodNode source) {
+    /**
+     * Models one stack-only (InsnNode) instruction. Returns 1 when the opcode
+     * was modelled, 0 when it is not a stack-only opcode, and -1 when the
+     * modelled opcode underflows the abstract stack. The caller converts any
+     * -1 into a fail-closed UNSUPPORTED result for the whole shell.
+     */
+    private static int stackOp(int op, java.util.ArrayDeque<String> stack) {
+        switch (op) {
+            case Opcodes.NOP: return 1;
+            case Opcodes.ACONST_NULL: stack.push("null"); return 1;
+            case Opcodes.DUP: {
+                if (stack.isEmpty()) return -1;
+                String v = stack.pop(); stack.push(v); stack.push(v); return 1;
+            }
+            case Opcodes.DUP_X1: {
+                if (stack.size() < 2) return -1;
+                String a = stack.pop(), b = stack.pop();
+                stack.push(a); stack.push(b); stack.push(a); return 1;
+            }
+            case Opcodes.DUP_X2: {
+                if (stack.size() < 3) return -1;
+                String a = stack.pop(), b = stack.pop(), c = stack.pop();
+                stack.push(a); stack.push(c); stack.push(b); stack.push(a); return 1;
+            }
+            case Opcodes.DUP2: {
+                if (stack.size() < 2) return -1;
+                String a = stack.pop(), b = stack.pop();
+                stack.push(b); stack.push(a); stack.push(b); stack.push(a); return 1;
+            }
+            case Opcodes.DUP2_X1: {
+                if (stack.size() < 3) return -1;
+                String a = stack.pop(), b = stack.pop(), c = stack.pop();
+                stack.push(b); stack.push(a); stack.push(c); stack.push(b); stack.push(a); return 1;
+            }
+            case Opcodes.DUP2_X2: {
+                if (stack.size() < 4) return -1;
+                String a = stack.pop(), b = stack.pop(), c = stack.pop(), d = stack.pop();
+                stack.push(b); stack.push(a); stack.push(d); stack.push(c);
+                stack.push(b); stack.push(a); return 1;
+            }
+            case Opcodes.SWAP: {
+                if (stack.size() < 2) return -1;
+                String a = stack.pop(), b = stack.pop();
+                stack.push(a); stack.push(b); return 1;
+            }
+            case Opcodes.POP: {
+                if (stack.isEmpty()) return -1;
+                stack.pop(); return 1;
+            }
+            case Opcodes.POP2: {
+                if (stack.size() < 2) return -1;
+                stack.pop(); stack.pop(); return 1;
+            }
+            case Opcodes.IADD: case Opcodes.LADD: case Opcodes.FADD: case Opcodes.DADD:
+            case Opcodes.ISUB: case Opcodes.LSUB: case Opcodes.FSUB: case Opcodes.DSUB:
+            case Opcodes.IMUL: case Opcodes.LMUL: case Opcodes.FMUL: case Opcodes.DMUL:
+            case Opcodes.IDIV: case Opcodes.LDIV: case Opcodes.FDIV: case Opcodes.DDIV:
+            case Opcodes.IREM: case Opcodes.LREM: case Opcodes.FREM: case Opcodes.DREM:
+            case Opcodes.ISHL: case Opcodes.LSHL: case Opcodes.ISHR: case Opcodes.LSHR:
+            case Opcodes.IUSHR: case Opcodes.LUSHR: case Opcodes.IAND: case Opcodes.LAND:
+            case Opcodes.IOR: case Opcodes.LOR: case Opcodes.IXOR: case Opcodes.LXOR:
+            case Opcodes.LCMP: case Opcodes.FCMPL: case Opcodes.FCMPG:
+            case Opcodes.DCMPL: case Opcodes.DCMPG: {
+                if (stack.size() < 2) return -1;
+                stack.pop(); stack.pop(); stack.push("calc"); return 1;
+            }
+            case Opcodes.INEG: case Opcodes.LNEG: case Opcodes.FNEG: case Opcodes.DNEG:
+            case Opcodes.I2L: case Opcodes.I2F: case Opcodes.I2D:
+            case Opcodes.L2I: case Opcodes.L2F: case Opcodes.L2D:
+            case Opcodes.F2I: case Opcodes.F2L: case Opcodes.F2D:
+            case Opcodes.D2I: case Opcodes.D2L: case Opcodes.D2F:
+            case Opcodes.I2B: case Opcodes.I2C: case Opcodes.I2S: {
+                if (stack.isEmpty()) return -1;
+                String v = stack.pop(); stack.push(v); return 1;
+            }
+            case Opcodes.IALOAD: case Opcodes.LALOAD: case Opcodes.FALOAD:
+            case Opcodes.DALOAD: case Opcodes.AALOAD: case Opcodes.BALOAD:
+            case Opcodes.CALOAD: case Opcodes.SALOAD: {
+                if (stack.size() < 2) return -1;
+                stack.pop(); stack.pop(); stack.push("elem"); return 1;
+            }
+            case Opcodes.IASTORE: case Opcodes.LASTORE: case Opcodes.FASTORE:
+            case Opcodes.DASTORE: case Opcodes.AASTORE: case Opcodes.BASTORE:
+            case Opcodes.CASTORE: case Opcodes.SASTORE: {
+                if (stack.size() < 3) return -1;
+                stack.pop(); stack.pop(); stack.pop(); return 1;
+            }
+            case Opcodes.ARRAYLENGTH: {
+                if (stack.isEmpty()) return -1;
+                stack.pop(); stack.push("int"); return 1;
+            }
+            default: return 0;
+        }
+    }
+
+    private static void replaceToken(java.util.ArrayDeque<String> stack,
+                                     java.util.HashMap<Integer, String> locals,
+                                     String from, String to) {
+        java.util.ArrayList<String> list = new java.util.ArrayList<>(stack);
+        stack.clear();
+        for (int k = list.size() - 1; k >= 0; k--) {
+            stack.push(from.equals(list.get(k)) ? to : list.get(k));
+        }
+        for (java.util.Map.Entry<Integer, String> e : locals.entrySet()) {
+            if (from.equals(e.getValue())) e.setValue(to);
+        }
+    }
+
+    private static MethodNode buildShellBody(String owner, String superName, MethodNode source) {
         if (source == null || source.instructions == null) {
             throw new VmpTranslator.UnsupportedOpcodeException(-1, "null shell source");
         }
@@ -335,14 +591,7 @@ public final class VmpTranslatorV3 {
         }
         int initIndex = -1;
         if (ctor) {
-            for (int i = 0; i < source.instructions.size(); i++) {
-                AbstractInsnNode n = source.instructions.get(i);
-                if (n instanceof MethodInsnNode && n.getOpcode() == Opcodes.INVOKESPECIAL
-                        && "<init>".equals(((MethodInsnNode) n).name)) {
-                    initIndex = i;
-                    break;
-                }
-            }
+            initIndex = findConstructorInitCall(source, owner, superName);
             if (initIndex < 0) {
                 throw new VmpTranslator.UnsupportedOpcodeException(-1,
                         "constructor has no super/this <init> call");
@@ -419,8 +668,12 @@ public final class VmpTranslatorV3 {
     }
 
     public static String shellIneligibilityReason(String owner, MethodNode mn) {
+        return shellIneligibilityReason(owner, null, mn);
+    }
+
+    public static String shellIneligibilityReason(String owner, String superName, MethodNode mn) {
         try {
-            translateShell(owner, mn, 0);
+            translateShell(owner, superName, mn, 0);
             return null;
         } catch (VmpTranslator.UnsupportedOpcodeException ex) {
             return ex.getMessage();
@@ -432,7 +685,12 @@ public final class VmpTranslatorV3 {
     /** Translates a verifier-safe constructor/class-initializer shell body into V3. */
     public static VmpTranslator.Result translateShell(String owner, MethodNode source,
                                                        int interleaveStrength) {
-        MethodNode body = buildShellBody(owner, source);
+        return translateShell(owner, null, source, interleaveStrength);
+    }
+
+    public static VmpTranslator.Result translateShell(String owner, String superName,
+                                                       MethodNode source, int interleaveStrength) {
+        MethodNode body = buildShellBody(owner, superName, source);
         return translate(owner, body, interleaveStrength);
     }
 

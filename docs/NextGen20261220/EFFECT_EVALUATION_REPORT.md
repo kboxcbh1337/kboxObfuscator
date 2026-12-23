@@ -41,7 +41,7 @@ Coverage is read from each profile's `kbox-work/vmp-coverage.txt` after frame-bo
 | serial | 1/1 (100%) | — |
 | spi | 1/1 (100%) | — |
 
-Direct bodies named `<init>`/`<clinit>` stay outside VMP; ordinary methods with verifier-safe `NEW` + matching `<init>` are translated into `NEW`/`CONSTRUCTOR` records. All skipped methods retain valid original bytecode and carry an explicit reason.
+Bounded `<init>/<clinit>` bodies are virtualized via verifier-safe shell splitting; boundary shapes stay explicit UNSUPPORTED; ordinary methods with verifier-safe `NEW` + matching `<init>` are translated into `NEW`/`CONSTRUCTOR` records. All skipped methods retain valid original bytecode and carry an explicit reason.
 
 ## 4. JNIC V4 coverage and usability
 
@@ -71,7 +71,9 @@ The microbenchmark measures one compute-heavy loop and is not an application-wid
 
 ## 7. Known boundaries and next actions
 
-- VMP whole-program verifier proofs, unusual constructor bytecode shapes, dynamic constants and cross-platform native execution remain bounded; both skipped exception fixture methods are reported rather than miscompiled.
+- VMP whole-program verifier proofs, unusual constructor bytecode shapes, dynamic constants and cross-platform native execution remain bounded; all six exception fixture methods are virtualized (`except 6/6`) after the constructor-window terminal guard fix; remaining boundary shapes are reported rather than miscompiled.
 - JNIC cross-platform/ARM64/Android toolchains are BLOCKED on this host; Windows x86-64 GCC is the only native execution proof.
 - Pump transformations remain conservative around handlers, switches, reflection, serialization and framework metadata; no claim of arbitrary semantic equivalence or unbreakability is made.
 - Recommended next work: verify exotic constructor control-flow shapes, expand JNIC/JVM compatibility on non-Windows hosts, and run larger real framework fixtures.
+
+Final-code verification snapshot (2026-12-23): `mvn test` 128 tests, 0 failures, 0 errors, 0 skipped; effect-eval 48/48; diff-e2e 4/4 (`vmp-only`, `combo`, `jnic-v4`, `pump`); compat-matrix 4/4 (JDK 8/17/21/25); real `Helloworld.jar` re-protected with the final CLI build and run on JDK 17 -> `HelloWorld`, exit 0.

@@ -24,6 +24,7 @@ import java.io.PrintStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -64,6 +65,7 @@ public final class ProtectorGui {
     private volatile String shStatus = "idle";
     private volatile String shSummary = "";
     private volatile String shError = "";
+    private volatile String shAssessment = "";
     private volatile boolean shRunning;
     private final ConcurrentLinkedQueue<LogEntry> shRing = new ConcurrentLinkedQueue<>();
     private final AtomicLong shSeq = new AtomicLong();
@@ -208,6 +210,7 @@ public final class ProtectorGui {
           .append(",\"vmpCoverage\":").append(esc(readWorkFile("vmp-coverage.txt")))
           .append(",\"jnicCoverage\":").append(esc(readWorkFile("jnic-coverage.txt")))
           .append(",\"pumpReport\":").append(esc(readWorkFile("pump-technology-report.txt")))
+          .append(",\"vmpHeteroReport\":").append(esc(readWorkFile("vmp-hetero-report.txt")))
           .append(",\"entries\":[");
         boolean first = true;
         for (LogEntry e : ring) {
@@ -279,6 +282,7 @@ public final class ProtectorGui {
         shStatus = "running";
         shSummary = "";
         shError = "";
+        shAssessment = "";
         shRing.clear();
         shSeq.set(0);
         final String b = body;
@@ -353,6 +357,29 @@ public final class ProtectorGui {
                 a.add("--shield-seed");
                 a.add(seed);
             }
+            String vmArch = jstr(body, "vmArch");
+            if (!vmArch.isEmpty()) {
+                a.add("--shield-vm-arch");
+                a.add(vmArch);
+            }
+            int camouflage = jint(body, "camouflage", -1);
+            if (camouflage >= 0) {
+                a.add("--shield-vm-camouflage");
+                a.add(String.valueOf(camouflage));
+            }
+            int coupling = jint(body, "stateCoupling", -1);
+            if (coupling >= 0) {
+                a.add("--shield-vm-state-coupling");
+                a.add(String.valueOf(coupling));
+            }
+            String compat = jstr(body, "vmCompat");
+            if (!compat.isEmpty()) {
+                a.add("--shield-vm-compat");
+                a.add(compat);
+            }
+            if (jbool(body, "noVmMutation", false)) a.add("--shield-no-vm-mutation");
+            if (jbool(body, "noIntegrity", false)) a.add("--shield-no-runtime-integrity");
+            if (jbool(body, "noAssessment", false)) a.add("--shield-no-reverse-assessment");
             if (jbool(body, "noCfg", false)) a.add("--shield-no-cfg");
             if (jbool(body, "noVirt", false)) a.add("--shield-no-virtualize");
             if (jbool(body, "noMarked", false)) a.add("--shield-no-marked-sections");
@@ -361,6 +388,13 @@ public final class ProtectorGui {
             if (rc == 0) {
                 shStatus = "done";
                 shSummary = out;
+                try {
+                    String repJson = new String(Files.readAllBytes(
+                            Paths.get(out + ".report.json")), StandardCharsets.UTF_8);
+                    shAssessment = jstr(repJson, "reverseAssessment");
+                } catch (Throwable ignore) {
+                    shAssessment = "";
+                }
             } else {
                 shStatus = "error";
                 shError = "kboXShield 退出码 " + rc + "（导出表未保留或输入不支持，详见日志）";
@@ -382,6 +416,7 @@ public final class ProtectorGui {
         sb.append("{\"status\":\"").append(shStatus).append('"')
           .append(",\"summary\":").append(esc(shSummary))
           .append(",\"error\":").append(esc(shError))
+          .append(",\"assessment\":").append(esc(shAssessment))
           .append(",\"running\":").append(shRunning)
           .append(",\"entries\":[");
         boolean first = true;
@@ -534,6 +569,12 @@ public final class ProtectorGui {
         p.setObfuscateControlFlow(jbool(o, "cf", true));
         p.setEncryptClasses(jbool(o, "classEnc", false));
         p.setEnableVmp(jbool(o, "vmp", false));
+        p.setVmpHetero(jbool(o, "vmpHetero", p.isVmpHetero()));
+        String vmpArch = jstr(o, "vmpArchitectures");
+        if (!vmpArch.isEmpty()) p.setVmpArchitectures(vmpArch);
+        p.setVmpCamouflage(jint(o, "vmpCamouflage", p.getVmpCamouflage()));
+        p.setVmpStateCoupling(jint(o, "vmpStateCoupling", p.getVmpStateCoupling()));
+        p.setVmpDynamicMutation(jbool(o, "vmpDynamicMutation", p.isVmpDynamicMutation()));
         p.setEnableJnic(jbool(o, "jnic", false));
         p.setObfuscateResources(jbool(o, "resources", false));
         p.setFixKotlinMetadata(jbool(o, "kotlin", true));

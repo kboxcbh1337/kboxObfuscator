@@ -10,7 +10,7 @@ import java.util.List;
  * <ol>
  *   <li><b>语义建模</b>：以提升后的 {@link Ir.IrFunc} 作为程序表示，原表示保持不变。</li>
  *   <li><b>表示探索</b>：按等级从语义保持变换空间生成候选（指令变异、常量分裂、
- *       不可达区域、控制流平坦化、VM 家族/分发方式）。</li>
+ *       不可达区域、控制流平坦化、数据流重排、令牌前导、异构 VM 架构/调度方式）。</li>
  *   <li><b>语义验证</b>：候选与原表示做有界差分解释执行；另对无内存访问的函数
  *       做 VM 镜像执行等价检查。</li>
  *   <li><b>可恢复性评估</b>：用结构代理指标淘汰「只变大、不变难」的候选。</li>
@@ -18,18 +18,24 @@ import java.util.List;
  *       固定变换路径（绝不输出未经验证的破坏性表示）。</li>
  * </ol>
  *
- * <p>本引擎只影响构建产物，不引入运行期自修改，也不依赖任何反调试/反虚拟机
- * 等独立防御机制。</p>
+ * <p>VM-A..G 架构由 {@link HeteroVm} 逐构建、逐函数选择；新前端最终落到
+ * 已验证的原生 A/栈 与 B/寄存器 后端，并统一由逐镜像 Meta 层绑定执行。</p>
  */
 final class SroxEngine {
 
     private SroxEngine() {
     }
 
-    /** 选中的表示（VM 镜像 + 可读描述）。 */
+    /** 选中的表示（VM 镜像、架构计划与可读描述）。 */
     static final class Chosen {
         byte[] image;
+        HeteroVm.Plan plan;
         String desc = "";
+    }
+
+    private static final class Built {
+        VmBuilder.VmBuildResult res;
+        int backend;
     }
 
     /**
@@ -50,12 +56,12 @@ final class SroxEngine {
         // 无法解释的函数（IR_NATIVE）不能做差分验证：保留原有固定路径。
         if (SroxSemantics.hasNative(fn)) {
             if (rep != null) rep.skip(funcRva, fn.insns.size(), "native-ir (differential verify unavailable)");
-            return legacy(fn, opts, buildSeed);
+            return legacy(fn, opts, buildSeed, funcRva);
         }
         if (opts == null || opts.sroxLevel <= 0
                 || fn.insns.size() > opts.sroxMaxIrInsns) {
             if (rep != null) rep.skip(funcRva, fn.insns.size(), "disabled or ir too large");
-            return legacy(fn, opts, buildSeed);
+            return legacy(fn, opts, buildSeed, funcRva);
         }
 
         final int level = Math.max(1, Math.min(3, opts.sroxLevel));
@@ -63,6 +69,7 @@ final class SroxEngine {
         final int verifyRuns = Math.max(1, Math.min(32, opts.sroxVerifyRuns));
         final int maxSteps = 200000;
         final boolean memFree = !SroxSemantics.hasMemory(fn);
+        final List<HeteroVm.Arch> enabled = HeteroVm.enabledForBuild(opts, buildSeed);
         byte[] identityImage = null;
 
         long baseSeed = SroxSemantics.mix(buildSeed
@@ -71,7 +78,6 @@ final class SroxEngine {
 
         Chosen best = null;
         double bestScore = -1.0;
-        String bestDesc = "";
         int bestIr = fn.insns.size();
         int built = 0;
         List<String> lines = new ArrayList<String>();
@@ -80,6 +86,9 @@ final class SroxEngine {
         for (int i = 0; i < rounds; ++i) {
             long cseed = SroxSemantics.mix(baseSeed + i * 0xBF58476D1CE4E5B9L);
             int roll = (int) (cseed >>> 32);
+            HeteroVm.Arch arch = HeteroVm.pickArch(enabled, fn, funcRva, buildSeed, i);
+            HeteroVm.Plan plan = HeteroVm.plan(arch, opts, cseed, i);
+            int dispatch = plan.dispatch;
 
             // ---- 候选参数空间（按等级裁剪）----
             int mut;
@@ -87,75 +96,86 @@ final class SroxEngine {
             int cs;
             boolean dead;
             if (i == 0) {
-                // 恒等候选：保证「搜索失败也保留既有虚拟机保护」。
-                mut = 0;
-                flat = false;
-                cs = 0;
+                // 主候选：保留适用于该架构的自然变换，但不做随机过度膨胀。
+                mut = Math.max(0, opts.irMutation);
+                flat = level >= 2 && opts.cfgFlatten;
+                cs = level >= 1 ? 1 : 0;
                 dead = false;
             } else {
                 mut = level == 1 ? (roll & 1) : ((roll >>> 1) % 3);
-                flat = level >= 2 && ((roll & 4) != 0);
+                flat = level >= 2 && opts.cfgFlatten && ((roll & 4) != 0);
                 cs = level >= 1 ? ((roll & 8) == 0 ? 2 : ((roll & 16) == 0 ? 1 : 0)) : 0;
                 dead = level >= 3 && ((roll & 32) != 0);
             }
-            int dispatch = ((roll & 64) != 0) ? VmIsa.DISPATCH_SWITCH : VmIsa.DISPATCH_TABLE;
-            boolean wantB = level >= 3 && ((roll & 128) != 0);
 
             Ir.IrFunc cand = SroxTransforms.copy(fn);
-            boolean didCs = cs > 0 && SroxTransforms.splitConstants(cand, cseed, cs);
+            boolean didDataflow = false;
+            boolean didToken = false;
+            boolean didCs = false;
+            boolean didDead = false;
+            boolean didFlat = false;
+
+            // 1) 架构前端变换。
+            if (arch == HeteroVm.Arch.DATAFLOW || arch == HeteroVm.Arch.HYBRID) {
+                didDataflow = SroxTransforms.dataflowSchedule(cand, cseed);
+            }
+            if (arch == HeteroVm.Arch.TOKEN || arch == HeteroVm.Arch.HYBRID) {
+                didCs |= SroxTransforms.splitConstants(cand, cseed, 2);
+                didToken = SroxTransforms.tokenPreamble(cand, cseed);
+            }
+
+            // 2) 通用 SROX 语义保持变换。
+            if (cs > 0) {
+                didCs |= SroxTransforms.splitConstants(cand, cseed, cs);
+            }
             if (mut > 0) {
                 IrMutate.mutate(cand, (int) (cseed ^ (cseed >>> 32)), mut);
             }
-            boolean didDead = dead && SroxTransforms.deadRegions(cand, cseed);
-            boolean didFlat = flat && IrFlatten.flatten(cand);
+            if (dead) {
+                didDead = SroxTransforms.deadRegions(cand, cseed);
+            }
+            if (arch == HeteroVm.Arch.CONTROL_FLOW) {
+                didFlat = IrFlatten.flattenEncoded(cand, cseed);
+            } else if (arch == HeteroVm.Arch.HYBRID && opts.cfgFlatten) {
+                didFlat = IrFlatten.flattenEncoded(cand, cseed);
+            } else if (flat) {
+                didFlat = IrFlatten.flatten(cand);
+            }
 
-            String desc = (wantB ? "B/reg" : "A/stack")
-                    + "/m" + mut
-                    + "/" + (didFlat ? "flat" : "linear")
-                    + "/" + (dispatch == VmIsa.DISPATCH_SWITCH ? "switch" : "table")
-                    + (didCs ? "/+c" : "")
-                    + (didDead ? "/+d" : "");
-            ++built;
-
-            // ---- 语义差分验证 ----
+            // 3) 差分语义验证。
             StringBuilder why = new StringBuilder();
             if (!SroxSemantics.equivalent(fn, cand, cseed, verifyRuns, maxSteps, why)) {
                 verifyFail = true;
-                lines.add(desc + "=verify:" + why);
+                lines.add(arch.key + "/" + arch.cliName + "=verify:" + why);
                 continue;
             }
 
-            // ---- 编译 + 镜像 ----
-            IrCompile.CompileResult cr = IrCompile.irCompile(cand);
-            if (!cr.ok) {
-                lines.add(desc + "=compile-A");
+            // 4) 按架构目标后端编译 + 镜像；失败时在同一候选内回退到另一后端。
+            Built b = buildImage(cand, plan, (int) (cseed ^ (cseed >>> 32)) | 1, dispatch);
+            ++built;
+            if (b.res == null || !b.res.ok || b.res.image == null || b.res.image.length == 0) {
+                lines.add(arch.key + "/" + arch.cliName + "=image");
                 continue;
             }
-            IrCompile.CompileResultB cb = wantB ? IrCompile.irCompileB(cand) : null;
-            final boolean useB = cb != null && cb.ok;
-            VmBuilder.VmBuildOpt opt = new VmBuilder.VmBuildOpt();
-            int iseed = (int) (cseed ^ (cseed >>> 32));
-            opt.seed = iseed | 1;
-            opt.dispatch = dispatch;
-            opt.variantCap = VmIsa.VM_VARIANTS;
-            VmBuilder.VmBuildResult br = useB
-                    ? VmBuilder.vmBuildB(cb.program, opt)
-                    : VmBuilder.vmBuild(cr.program, opt);
-            if (!br.ok || br.image == null || br.image.length == 0) {
-                lines.add(desc + "=image");
-                continue;
-            }
-            if (wantB && !useB) {
-                desc = desc.replace("B/reg", "A/stack");
-            }
+            plan.backend = b.backend;
 
-            // ---- 镜像执行等价门（仅无内存访问的函数）----
+            String desc = arch.key + "/" + arch.cliName + "->" + plan.backendName()
+                    + "/cam" + plan.camouflageId + ":" + plan.camouflageRole
+                    + "/m" + mut
+                    + "/" + (didFlat ? "flat" : "linear")
+                    + "/" + (dispatch == VmIsa.DISPATCH_SWITCH ? "switch" : "table")
+                    + (didDataflow ? "/+df" : "")
+                    + (didToken ? "/+tok" : "")
+                    + (didCs ? "/+c" : "")
+                    + (didDead ? "/+d" : "");
+
+            // 5) 镜像执行等价门（仅无内存访问的函数）。
             if (memFree) {
                 if (identityImage == null) {
                     identityImage = buildIdentityImage(fn, buildSeed);
                 }
                 if (identityImage != null) {
-                    String gate = imageGate(fn, identityImage, br.image, cseed, verifyRuns);
+                    String gate = imageGate(fn, identityImage, b.res.image, cseed, verifyRuns);
                     if (gate != null) {
                         lines.add(desc + "=image-gate:" + gate);
                         continue;
@@ -165,9 +185,7 @@ final class SroxEngine {
 
             SroxMetrics m = SroxMetrics.compute(fn, cand);
             double score = m.score;
-            // 变异/分裂/死区确实生效时给极小的多样性加成，避免恒等候选
-            // 在指标几乎相同时总是胜出（跨构建差异需要结构性变化）。
-            if (didCs || didDead || didFlat || mut > 0) {
+            if (didDataflow || didToken || didCs || didDead || didFlat || mut > 0) {
                 score = Math.min(1.0, score + 0.01);
             }
             lines.add(desc + "=" + String.format(java.util.Locale.ROOT,
@@ -175,9 +193,9 @@ final class SroxEngine {
             if (score > bestScore) {
                 bestScore = score;
                 best = new Chosen();
-                best.image = br.image;
+                best.image = b.res.image;
+                best.plan = plan;
                 best.desc = desc;
-                bestDesc = desc;
                 bestIr = cand.insns.size();
             }
         }
@@ -185,7 +203,8 @@ final class SroxEngine {
         if (best != null) {
             if (rep != null) {
                 if (verifyFail) rep.verifyFailure();
-                rep.accept(funcRva, fn.insns.size(), bestIr, bestDesc, bestScore, lines, built);
+                rep.accept(funcRva, fn.insns.size(), bestIr, best.desc, bestScore,
+                        lines, built, best.plan.arch.key);
             }
             return best;
         }
@@ -195,47 +214,106 @@ final class SroxEngine {
             if (verifyFail) rep.verifyFailure();
             rep.reject(funcRva, fn.insns.size(), built, "no candidate passed verification", lines);
         }
-        return legacy(fn, opts, buildSeed);
+        return legacy(fn, opts, buildSeed, funcRva);
+    }
+
+    /** 兼容旧调用：无函数 RVA 时使用稳定主架构。 */
+    static Chosen legacy(Ir.IrFunc fn, ShieldOptions opts, long buildSeed) {
+        return legacy(fn, opts, buildSeed, 0);
     }
 
     /**
-     * 原固定路径：变异 → 平坦化 → 双族编译（SROX 关闭/回滚时使用）。
-     * 与历史行为一致，保证兼容性。
+     * 原固定路径：选择主架构 → 架构前端变换 → 变异/平坦化 → 后端编译。
+     * SROX 关闭、不可验证或全部候选失败时使用。
      */
-    static Chosen legacy(Ir.IrFunc fn, ShieldOptions opts, long buildSeed) {
+    static Chosen legacy(Ir.IrFunc fn, ShieldOptions opts, long buildSeed, int funcRva) {
         if (fn == null || fn.insns.isEmpty()) {
             return null;
         }
-        Chosen c = new Chosen();
-        Ir.IrFunc f = SroxTransforms.copy(fn);
         int seed = (int) (buildSeed ^ (buildSeed >>> 32)) | 1;
-        int mut = opts == null ? 1 : opts.irMutation;
+        long cseed = SroxSemantics.mix(buildSeed ^ ((long) funcRva * 0x9E3779B97F4A7C15L));
+        List<HeteroVm.Arch> enabled = HeteroVm.enabledForBuild(opts, buildSeed);
+        HeteroVm.Arch arch = HeteroVm.pickArch(enabled, fn, funcRva, buildSeed, 0);
+        HeteroVm.Plan plan = HeteroVm.plan(arch, opts, cseed, 0);
+
+        Ir.IrFunc f = SroxTransforms.copy(fn);
+        boolean didDataflow = false;
+        boolean didToken = false;
+        boolean didCs = false;
+        if (arch == HeteroVm.Arch.DATAFLOW || arch == HeteroVm.Arch.HYBRID) {
+            didDataflow = SroxTransforms.dataflowSchedule(f, cseed);
+        }
+        if (arch == HeteroVm.Arch.TOKEN || arch == HeteroVm.Arch.HYBRID) {
+            didCs |= SroxTransforms.splitConstants(f, cseed, 2);
+            didToken = SroxTransforms.tokenPreamble(f, cseed);
+        }
+        int mut = opts == null ? 1 : Math.max(0, opts.irMutation);
         if (mut > 0) {
             IrMutate.mutate(f, seed, mut);
         }
-        boolean flat = (opts == null || opts.cfgFlatten) && IrFlatten.flatten(f);
-        IrCompile.CompileResult cr = IrCompile.irCompile(f);
-        if (!cr.ok) {
-            return null;
+        boolean flat;
+        if (arch == HeteroVm.Arch.CONTROL_FLOW) {
+            flat = IrFlatten.flattenEncoded(f, cseed);
+        } else if (arch == HeteroVm.Arch.HYBRID && (opts == null || opts.cfgFlatten)) {
+            flat = IrFlatten.flattenEncoded(f, cseed);
+        } else {
+            flat = (opts == null || opts.cfgFlatten) && IrFlatten.flatten(f);
         }
-        IrCompile.CompileResultB cb = IrCompile.irCompileB(f);
-        boolean useB = ((seed & 1) != 0) && cb.ok;
 
-        VmBuilder.VmBuildOpt opt = new VmBuilder.VmBuildOpt();
-        opt.seed = seed;
-        opt.dispatch = ((seed & 2) != 0) ? VmIsa.DISPATCH_SWITCH : VmIsa.DISPATCH_TABLE;
-        opt.variantCap = VmIsa.VM_VARIANTS;
-        VmBuilder.VmBuildResult br = useB
-                ? VmBuilder.vmBuildB(cb.program, opt)
-                : VmBuilder.vmBuild(cr.program, opt);
-        if (!br.ok) {
+        Built b = buildImage(f, plan, seed, plan.dispatch);
+        if (b.res == null || !b.res.ok) {
             return null;
         }
-        c.image = br.image;
-        c.desc = "legacy/" + (useB ? "B/reg" : "A/stack")
-                + "/m" + mut + (flat ? "/flat" : "/linear")
-                + "/" + (opt.dispatch == VmIsa.DISPATCH_SWITCH ? "switch" : "table");
+        plan.backend = b.backend;
+        Chosen c = new Chosen();
+        c.image = b.res.image;
+        c.plan = plan;
+        c.desc = "legacy/" + arch.key + "/" + arch.cliName + "->" + plan.backendName()
+                + "/cam" + plan.camouflageId + "/m" + mut
+                + (didDataflow ? "/+df" : "") + (didToken ? "/+tok" : "")
+                + (didCs ? "/+c" : "")
+                + (flat ? "/flat" : "/linear")
+                + "/" + (plan.dispatch == VmIsa.DISPATCH_SWITCH ? "switch" : "table");
         return c;
+    }
+
+    private static Built buildImage(Ir.IrFunc cand, HeteroVm.Plan plan,
+                                    int seed, int dispatch) {
+        IrCompile.CompileResult cr = IrCompile.irCompile(cand);
+        IrCompile.CompileResultB cb = IrCompile.irCompileB(cand);
+        VmBuilder.VmBuildOpt opt = new VmBuilder.VmBuildOpt();
+        opt.seed = seed | 1;
+        opt.dispatch = dispatch;
+        opt.variantCap = VmIsa.VM_VARIANTS;
+
+        Built out = new Built();
+        if (plan.backend == 1 && cb != null && cb.ok) {
+            out.res = VmBuilder.vmBuildB(cb.program, opt);
+            out.backend = 1;
+            if (out.res.ok) return out;
+        }
+        if (plan.backend == 0 && cr != null && cr.ok) {
+            out.res = VmBuilder.vmBuild(cr.program, opt);
+            out.backend = 0;
+            if (out.res.ok) return out;
+        }
+        // backend fallback
+        if (plan.backend == 1 && cr != null && cr.ok) {
+            out.res = VmBuilder.vmBuild(cr.program, opt);
+            out.backend = 0;
+            if (out.res.ok) return out;
+        }
+        if (plan.backend == 0 && cb != null && cb.ok) {
+            out.res = VmBuilder.vmBuildB(cb.program, opt);
+            out.backend = 1;
+            return out;
+        }
+        if (out.res == null) {
+            out.res = new VmBuilder.VmBuildResult();
+            out.res.ok = false;
+            out.res.err = VmIsa.VM_ERR_FAULT;
+        }
+        return out;
     }
 
     // ---- 镜像等价门 ----

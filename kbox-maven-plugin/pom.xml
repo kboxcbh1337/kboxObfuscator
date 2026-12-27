@@ -7,7 +7,7 @@
     <parent>
         <groupId>com.kbox</groupId>
         <artifactId>kbox-obfuscator</artifactId>
-        <version>NextGen20261220</version>
+        <version>NextGen20261227</version>
     </parent>
 
     <artifactId>kbox-maven-plugin</artifactId>
@@ -18,7 +18,7 @@
         <dependency>
             <groupId>com.kbox</groupId>
             <artifactId>kbox-core</artifactId>
-            <version>NextGen20261220</version>
+            <version>NextGen20261227</version>
         </dependency>
         <dependency>
             <groupId>org.apache.maven</groupId>

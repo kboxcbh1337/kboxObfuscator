@@ -170,7 +170,7 @@ public final class DesktopGui {
     // 状态
     // ------------------------------------------------------------------
 
-    private final JFrame frame = new JFrame("KBox Obfuscator NextGen20261220");
+    private final JFrame frame = new JFrame("KBox Obfuscator NextGen20261227");
     private final JTextField inField = new JTextField();
     private final JTextField outField = new JTextField();
     private final JTextField cfgField = new JTextField();
@@ -342,7 +342,7 @@ public final class DesktopGui {
         foot.setOpaque(false);
         foot.setLayout(new BoxLayout(foot, BoxLayout.Y_AXIS));
         foot.setBorder(BorderFactory.createEmptyBorder(12, 22, 20, 22));
-        JLabel v = new JLabel("KBox Obfuscator NextGen20261220");
+        JLabel v = new JLabel("KBox Obfuscator NextGen20261227");
         v.setFont(MONO.deriveFont(10.5f));
         v.setForeground(new Color(0x5A6879));
         JLabel s = new JLabel("JVM 保护与字节码混淆");
@@ -784,6 +784,11 @@ public final class DesktopGui {
         {"虚拟机 / VMP", "vmpInterleave", "VMP 交织档位", "int", "0", "0", "3"},
         {"虚拟机 / VMP", "vmpMethod", "指定 VMP 方法", "list", "", "0", "0"},
         {"虚拟机 / VMP", "vmpExcludePrefix", "VMP 排除前缀", "list", "", "0", "0"},
+        {"虚拟机 / VMP", "vmpHetero", "Java 异构 VMP", "bool", "false", "0", "0"},
+        {"虚拟机 / VMP", "vmpArchitectures", "异构架构选择（auto/all/A-G）", "text", "auto", "0", "0"},
+        {"虚拟机 / VMP", "vmpCamouflage", "异构伪装等级", "int", "1", "0", "2"},
+        {"虚拟机 / VMP", "vmpStateCoupling", "跨层状态耦合", "int", "1", "0", "2"},
+        {"虚拟机 / VMP", "vmpDynamicMutation", "运行时表示重构", "bool", "true", "0", "0"},
 
         {"混沌 / BFVM", "enableBfvm", "BFVM", "bool", "false", "0", "0"},
         {"混沌 / BFVM", "bfvmMethod", "指定 BFVM 方法", "list", "", "0", "0"},
@@ -833,23 +838,23 @@ public final class DesktopGui {
         {"高级强度旋钮", "buildSigBind", "构建签名绑定", "int", "0", "0", "3"},
         {"高级强度旋钮", "blobMockFill", "Blob 填充", "int", "0", "0", "3"},
 
-        {"泵科技 / NextGen20261220", "pumpTechnology.cfg.graphDispatcher", "CFG 图级调度器", "bool", "true", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.enabled", "启用泵科技增强层", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.compatibility.strictMode", "严格兼容模式", "bool", "true", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.semantic.spt", "SPT 2.0 语义多态", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.semantic.dft", "DFT 2.0 数据流拓扑", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.semantic.tsc", "TSC 2.0 类型语义", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.object.osc", "OSC 2.0 对象状态", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.structure.crc", "CRC 2.0 调用关系", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.structure.eoc", "EOC 2.0 异常语义", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.structure.cgo", "CGO 跨层图优化", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.metadata.msc", "MSC 2.0 元数据语义", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.evolution.mse", "MSE 2.0 多版本演化", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.evolution.pgm", "PGM 多态生成策略", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.evolution.bdi", "BDI 构建差异智能", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.verification.sce", "SCE 语义等价验证", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.assessment.sra", "SRA 结构恢复抗性", "bool", "false", "0", "0"},
-        {"泵科技 / NextGen20261220", "pumpTechnology.compatibilityEngine.acf", "ACF 自适应兼容", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.cfg.graphDispatcher", "CFG 图级调度器", "bool", "true", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.enabled", "启用泵科技增强层", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.compatibility.strictMode", "严格兼容模式", "bool", "true", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.semantic.spt", "SPT 2.0 语义多态", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.semantic.dft", "DFT 2.0 数据流拓扑", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.semantic.tsc", "TSC 2.0 类型语义", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.object.osc", "OSC 2.0 对象状态", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.structure.crc", "CRC 2.0 调用关系", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.structure.eoc", "EOC 2.0 异常语义", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.structure.cgo", "CGO 跨层图优化", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.metadata.msc", "MSC 2.0 元数据语义", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.evolution.mse", "MSE 2.0 多版本演化", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.evolution.pgm", "PGM 多态生成策略", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.evolution.bdi", "BDI 构建差异智能", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.verification.sce", "SCE 语义等价验证", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.assessment.sra", "SRA 结构恢复抗性", "bool", "false", "0", "0"},
+        {"泵科技 / NextGen20261227", "pumpTechnology.compatibilityEngine.acf", "ACF 自适应兼容", "bool", "false", "0", "0"},
 
         {"适配 / 报告 / 许可", "silentShield", "SilentShield 静默加固", "bool", "false", "0", "0"},
         {"适配 / 报告 / 许可", "silentShieldReport", "SilentShield 报告路径", "text", "", "0", "0"},

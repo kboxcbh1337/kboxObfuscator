@@ -4,6 +4,61 @@
 
 ---
 
+## NextGen20261227 — 2026-12-27 Seven independent heterogeneous VMs
+
+### Added
+- Java VMP VM-A..VM-G are now seven independent engines (`VmEngineA`..`VmEngineG`) with complete JVM handler dispatch, independent parsers/validators, register banks, error prefixes and nested runtime classes.
+- KH2 bundle encoder (`HeteroVmImageEncoder`) with per-architecture container/program magic, version, reversible wire opcode mapping, operand scramble, register layout, AAD domain, engine seed, key/nonce wrapping, AEAD and wire CRC32.
+- Cross-VM call seam (`VmLinkRegistry`, `VmLinkBridge`) and `HeteroVmpRuntime.executeLinked` with two-side epoch/token/digest coupling and deadlock-safe separate monitor updates.
+- Dynamic schedules now select from seven independently encrypted KH2 engine images; outer envelope state is re-encoded on every call.
+- Independent KH2 product packaging excludes legacy `VmpInterpreter`, `VmpInterpreterV2` and `VmpInterpreterV3` runtime classes.
+- Comprehensive Chinese README rewrite with project header, badges, showcase, installation, quick start, architecture, roadmap, development, contribution, security, legal and community sections; added SVG logo, UI overview and KH2 architecture visuals.
+- Updated `docs/JAVA-VMP-HETERO.md`, `docs/KBOXSHEID-HETERO-VM.md`, version metadata and release branding to `NextGen20261227`.
+
+### Changed
+- Heterogeneous Java VMP now always uses V3 translation and KH2 independent dispatch; BrainfuckShield + hetero VMP fails explicitly with `KBoxException`.
+- Legacy KH1 V1/V2/V3 runtime tests remain supported for compatibility, while new pipeline protection paths use KH2.
+- kboXShield remains the separate PE protection path with its documented native A/stack and B/register backends plus C–G front-end/Meta representations.
+
+### Verification
+- `HeteroVmpRuntimeTest`: 3/3 pass.
+- `HeteroVmpIntegrationTest`: 5/5 pass (seven engines, wire-format differences, cross-engine A→…→G chain, coupling, tampered image rejection, legacy compatibility).
+- `HeteroVmpPipelineIntegrationTest`: 2/2 pass (14/14 methods, no legacy interpreter classes, packaged cross-VM chain, BrainfuckShield conflict rejection).
+- `kbox-core` Maven compile (`--release 8`) passes on JDK 17.
+
+---
+
+## NextGen20261220 — 2026-12-27 Java hetero VMP
+
+### Added
+- Java VMP heterogeneous architecture planner and runtime shell for A–G frontends/representation layers over the existing V1/V2/V3 canonical backend interpreters.
+- Per-build/per-method architecture selection, camouflage role mapping (`business-logic`, `data-processor`, `state-manager`, `scheduler`, `token-codec`, `hybrid-component`, `runtime-helper`), 7-token cross-layer state coupling, and dynamic envelope/schedule mutation with structural validation and bounded backend fallback.
+- Java VMP UI controls (browser and Swing), CLI shortcuts (`--vmp-hetero`, `--vmp-arch`, `--vmp-camouflage`, `--vmp-state-coupling`, `--vmp-mutation`), `work/vmp-hetero-report.txt`, and the `vmp.hetero.methods` report metric.
+- Documentation: `docs/JAVA-VMP-HETERO.md`; config, CLI, capability-status and README references now distinguish shared interpreters from the opt-in hetero representation layer.
+
+### Boundaries
+- A–G are not seven independent complete VM handler engines; each method keeps one fixed V1/V2/V3 backend. Dynamic mutation switches equivalent representations rather than performing cross-backend state migration.
+- Java bytecode coverage remains bounded by the existing V1/V2/V3 translators; C/C++ is not supported by this Java VMP path.
+
+### Verification
+- `HeteroVmpRuntimeTest`: 3/3; `HeteroVmpIntegrationTest`: 2/2; `HeteroVmpPipelineIntegrationTest`: 1/1 (7/7 end-to-end methods injected, report generated, output equivalent across repeated calls).
+- Full-reactor verification requires a host with an executable `gcc` for native JNIC/BF tests; rerun `mvn -pl kbox-core,kbox-cli,kbox-gui -am test` after configuring the toolchain.
+
+## NextGen20261220 — 2026-12-26 kboXShield hetero VM
+
+### Added
+- kboXShield heterogeneous VM frontends A–G: stack, register, dataflow DAG scheduling, encoded control-flow dispatcher, token preamble, hybrid transforms and per-VM Meta interpreter.
+- Per-build dynamic architecture selection, camouflage roles encoded in header flags bits 8..23, and per-VM Meta images with cross-layer coupling tokens (`reserved[3]`).
+- Default runtime integrity bit (`KBOX_DEF_INTEGRITY=0x2000`) via `runtimeIntegrity`, heuristic reverse-difficulty assessment, adaptation summary and `auto|best-effort|strict` compatibility policy.
+- kboXShield HTML UI controls and result panel for A–G architecture selection, camouflage, state coupling, integrity, mutation and assessment.
+
+### Fixed
+- Java `VmMeta.vmMetaExec` now exposes the decoded handler table at `m5` in the flat arena model, fixing Java-side nested Meta execution/self-test.
+
+### Verification
+- `HeteroVmTest`: 5/5 pass (A–G compile/execute, coupling tamper rejection, semantic transforms, dynamic selection, difficulty scoring).
+- x64 MinGW O0 C DLL end-to-end: `a,b,g` and `all` builds cover A/B/G and C/D/E/F respectively; host loads protected DLL and all exported calls return expected values with runtime integrity and coupling enabled.
+
 ## NextGen20261220 — 2026-12-22 BF runtime incident repair
 
 ### Fixed

@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * NextGen20261220 pump-technology orchestration layer.
+ * NextGen20261227 pump-technology orchestration layer.
  *
  * <p>This layer intentionally extends the existing KBox pipeline rather than
  * replacing it. Each entry is a real implementation backed by the repository's
@@ -34,7 +34,7 @@ import java.util.Map;
 public final class PumpTechnologyEngine {
 
     private static final String TAG = "pump";
-    private static final String VERSION = "NextGen20261220";
+    private static final String VERSION = "NextGen20261227";
 
     public static final class Entry {
         public final String id;

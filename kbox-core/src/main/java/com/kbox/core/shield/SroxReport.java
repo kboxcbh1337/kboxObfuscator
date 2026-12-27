@@ -8,6 +8,8 @@ import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * SROX 构建期研究报告。
@@ -31,6 +33,8 @@ final class SroxReport {
     private long irBase;
     private long irChosen;
     private double scoreSum;
+    private final Map<String, Integer> archCounts = new TreeMap<String, Integer>();
+    private String assessment = "";
 
     SroxReport(int level, long buildSeed) {
         this.level = level;
@@ -43,12 +47,14 @@ final class SroxReport {
     }
 
     void accept(int rva, int baseIr, int chosenIr, String desc, double score,
-                List<String> candidates, int candCount) {
+                List<String> candidates, int candCount, String archKey) {
         ++accepted;
         irBase += baseIr;
         irChosen += chosenIr;
         scoreSum += score;
         candidatesBuilt += candCount;
+        Integer old = archCounts.get(archKey);
+        archCounts.put(archKey, Integer.valueOf(old == null ? 1 : old.intValue() + 1));
         decisions.add(String.format(java.util.Locale.ROOT,
                 "ACCEPT func@0x%x ir=%d->%d chosen=%s score=%.4f candidates=%d",
                 rva, baseIr, chosenIr, desc, score, candCount));
@@ -77,6 +83,10 @@ final class SroxReport {
 
     void verifyFailure() {
         ++verifyFailures;
+    }
+
+    void setAssessment(String text) {
+        this.assessment = text == null ? "" : text;
     }
 
     boolean hasDecisions() {
@@ -138,6 +148,15 @@ final class SroxReport {
                 "%.3f", irBase == 0 ? 0.0 : (double) irChosen / irBase)).append('\n');
         sb.append("avg_score        : ").append(String.format(java.util.Locale.ROOT,
                 "%.4f", accepted == 0 ? 0.0 : scoreSum / accepted)).append('\n');
+        sb.append("arch_histogram   : ");
+        boolean firstArch = true;
+        for (Map.Entry<String, Integer> e : archCounts.entrySet()) {
+            if (!firstArch) sb.append(',');
+            firstArch = false;
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        if (firstArch) sb.append("none");
+        sb.append('\n');
         sb.append("\n[decisions]\n");
         for (String d : decisions) {
             sb.append(d).append('\n');
@@ -152,6 +171,10 @@ final class SroxReport {
         sb.append("- NOT covered   : semantic equivalence over arbitrary native inputs,\n");
         sb.append("                  real process memory aliasing, external call side effects.\n");
         sb.append("                  Run differential tests against the original binary.\n");
+        if (!assessment.isEmpty()) {
+            sb.append("\n[reverse_difficulty_assessment]\n");
+            sb.append(assessment).append('\n');
+        }
         sb.append("\n[evaluation protocol]\n");
         sb.append("Structural / semantic / automation / cross-build tests must be run by\n");
         sb.append("independent analysts under a fixed budget; report per-task success rates\n");

@@ -74,7 +74,7 @@ public final class ProtectionPipeline {
     // Computed per-build in the constructor; see countStages().
     private final int totalStages;
 
-    /** NextGen20261220: per-build report shared with helper stages (single build at a time). */
+    /** NextGen20261227: per-build report shared with helper stages (single build at a time). */
     private com.kbox.core.report.ProtectionReport report;
 
     private final Path inputJar;
@@ -195,7 +195,7 @@ public final class ProtectionPipeline {
                 new com.kbox.core.report.StageRecorder(report).install();
         try {
         KBoxLog.info(TAG, "========================================================");
-        KBoxLog.info(TAG, "KBox Obfuscator NextGen20261220 — JVM application protection");
+        KBoxLog.info(TAG, "KBox Obfuscator NextGen20261227 — JVM application protection");
         KBoxLog.info(TAG, "========================================================");
         KBoxLog.info(TAG, "Input jar:  " + inputJar);
         KBoxLog.info(TAG, "Output jar: " + outputJar);
@@ -756,11 +756,11 @@ public final class ProtectionPipeline {
             new com.kbox.core.obfu.MbaRewriteObfuscator(graph, cfg).apply();
         }
 
-        // ---- Stage 6h3: NextGen20261220 pump technology enhancement layer ----
+        // ---- Stage 6h3: NextGen20261227 pump technology enhancement layer ----
         // Runs on the post-CFG/pre-rename graph so every real rewrite is visible
         // to VMP/JNIC selection and to final COMPUTE_FRAMES validation.
         if (cfg.isPumpEnabled()) {
-            KBoxLog.stage(++stage, totalStages, "NextGen20261220 pump technology");
+            KBoxLog.stage(++stage, totalStages, "NextGen20261227 pump technology");
             com.kbox.core.pump.PumpTechnologyEngine.Result pump =
                     com.kbox.core.pump.PumpTechnologyEngine.run(graph, cfg, workDir);
             report.metric("pump.enabled", "true")
@@ -1399,6 +1399,17 @@ public final class ProtectionPipeline {
                 new com.kbox.core.vmp.VmpCoverageReport();
         Map<String, VmpTranslator.Result> perMethod = new HashMap<>();
         int vmpIsa = cfg.getVmpIsa();
+        boolean heteroEnabled = cfg.isVmpHetero();
+        long heteroBuildSeed = com.kbox.core.util.DetRandom.derive("vmp-hetero", "build");
+        List<com.kbox.core.vmp.HeteroVmp.Arch> heteroArchs = heteroEnabled
+                ? com.kbox.core.vmp.HeteroVmp.enabled(cfg.getVmpArchitectures(), heteroBuildSeed)
+                : new ArrayList<com.kbox.core.vmp.HeteroVmp.Arch>();
+        if (heteroEnabled && bfLevel > 0) {
+            throw new KBoxException("BrainfuckShield cannot be combined with heterogeneous VMP");
+        }
+        if (heteroEnabled && heteroArchs.isEmpty()) {
+            throw new KBoxException("heterogeneous VMP requested but no architecture is enabled");
+        }
         int total = 0;
         for (String key : cfg.getVmpMethods()) {
             int hash = key.indexOf('#');
@@ -1414,8 +1425,21 @@ public final class ProtectionPipeline {
         }
         coverage.setConfigured(total);
         int idx = 0;
-        KBoxLog.info(TAG, "  VMP methods to find: " + total + " (ISA v" + vmpIsa + ")"
+        KBoxLog.info(TAG, "  VMP methods to find: " + total
+                + (heteroEnabled ? " (hetero " + cfg.getVmpArchitectures() + ")"
+                        : " (ISA v" + vmpIsa + ")")
                 + " keys: " + new ArrayList<>(cfg.getVmpMethods()));
+        if (heteroEnabled) {
+            StringBuilder an = new StringBuilder();
+            for (com.kbox.core.vmp.HeteroVmp.Arch a : heteroArchs) {
+                if (an.length() > 0) an.append(',');
+                an.append(a.key).append('/').append(a.cliName);
+            }
+            KBoxLog.info(TAG, "  VMP hetero: arch=" + an
+                    + " camouflage=" + cfg.getVmpCamouflage()
+                    + " coupling=" + cfg.getVmpStateCoupling()
+                    + " mutation=" + cfg.isVmpDynamicMutation());
+        }
         for (Map.Entry<String, ClassNode> e : graph.getClasses().entrySet()) {
             ClassNode cn = e.getValue();
             if (cfg.isExcludedFromVmp(cn.name)) continue;
@@ -1427,6 +1451,24 @@ public final class ProtectionPipeline {
                     KBoxLog.debug(TAG, "  VMP MATCH: " + key + " -> " + cn.name + "." + mn.name + mn.desc);
                 }
                 if (!isVmp) continue;
+
+                if (heteroEnabled) {
+                    try {
+                        VmpTranslator.Result hr = translateHetero(cn, mn, key,
+                                heteroArchs, heteroBuildSeed, cfg, bfLevel, coverage);
+                        perMethod.put(cn.name + "#" + mn.name + "#" + mn.desc, hr);
+                        idx++;
+                        KBoxLog.info(TAG, "  VMP hetero " + key + " -> "
+                                + hr.heteroPlan.desc + " backend=v" + hr.isaVersion);
+                        KBoxLog.progress(100 * idx / Math.max(total, 1),
+                                "Translated hetero " + idx + "/" + total + ": " + key);
+                    } catch (Exception ex) {
+                        String reason = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                        KBoxLog.warn("vmp", "VMP hetero failed for " + key + ": " + reason);
+                        coverage.addFailed(key, reason);
+                    }
+                    continue;
+                }
 
                 if (vmpIsa == 2) {
                     // V2 has an independent fixed-record container and interpreter;
@@ -1558,11 +1600,132 @@ public final class ProtectionPipeline {
                 coverage.addInjectionFailed(e.getKey(), "class-level injection failed or rolled back");
             }
         }
-        KBoxLog.info(TAG, "  VMP: " + injectedMethods.size() + " methods injected (ISA v" + vmpIsa + ")");
+        KBoxLog.info(TAG, "  VMP: " + injectedMethods.size() + " methods injected ("
+                + (heteroEnabled ? "hetero" : "ISA v" + vmpIsa) + ")");
         coverage.write(workDir.resolve("vmp-coverage.txt").toString());
+        if (heteroEnabled) writeHeteroReport(workDir, translatedMethods, injectedMethods);
         if (this.report != null) {
             this.report.metric("vmp.injected", injectedMethods.size());
             this.report.metric("vmp.configured", total);
+            if (heteroEnabled) this.report.metric("vmp.hetero.methods", injectedMethods.size());
+        }
+    }
+
+    private static VmpTranslator.Result translateHetero(ClassNode cn, MethodNode mn,
+                                                       String key,
+                                                       List<com.kbox.core.vmp.HeteroVmp.Arch> enabled,
+                                                       long buildSeed,
+                                                       ProtectionConfig cfg,
+                                                       int bfLevel,
+                                                       com.kbox.core.vmp.VmpCoverageReport coverage) {
+        if (bfLevel > 0) {
+            throw new KBoxException("BrainfuckShield is incompatible with heterogeneous VMP");
+        }
+        com.kbox.core.vmp.HeteroVmp.Arch primary =
+                com.kbox.core.vmp.HeteroVmp.pick(enabled, key, buildSeed, 0);
+        List<com.kbox.core.vmp.HeteroVmp.Arch> candidates = new ArrayList<>();
+        candidates.add(primary);
+        for (com.kbox.core.vmp.HeteroVmp.Arch a : enabled) {
+            if (a != primary) candidates.add(a);
+        }
+        StringBuilder why = new StringBuilder();
+        for (com.kbox.core.vmp.HeteroVmp.Arch arch : candidates) {
+            String inelig = v3Ineligible(cn, mn);
+            if (inelig != null) {
+                why.append(arch.key).append("/v3:").append(inelig).append("; ");
+                continue;
+            }
+            try {
+                VmpTranslator.Result r = (mn.name.equals("<init>") || mn.name.equals("<clinit>"))
+                        ? VmpTranslatorV3.translateShell(cn.name, cn.superName, mn,
+                                cfg.getVmpInterleave())
+                        : VmpTranslatorV3.translate(cn.name, mn, cfg.getVmpInterleave());
+                if (r.isaVersion != VmpOpV3.VERSION) {
+                    throw new IllegalStateException("VmpTranslatorV3 returned ISA " + r.isaVersion);
+                }
+                int expectedRegisters = r.maxLocals + r.maxStack + VmpTranslatorV3.SCRATCH_REGISTERS;
+                if (r.registerCount != expectedRegisters) {
+                    throw new IllegalStateException("V3 register frame mismatch: "
+                            + r.registerCount + " != " + expectedRegisters);
+                }
+                r.heteroPlan = com.kbox.core.vmp.HeteroVmp.plan(
+                        arch, key, buildSeed, cfg.isVmpDynamicMutation(),
+                        cfg.getVmpCamouflage(), cfg.getVmpStateCoupling(), enabled);
+                // KH2 independent bundle: no legacy V1/V2/V3 backend selection.
+                r.heteroPlan.backendKind = 0;
+                return r;
+            } catch (Throwable t) {
+                if (System.getProperty("kbox.debug.v3") != null) t.printStackTrace();
+                why.append(arch.key).append("/v3:")
+                        .append(t.getClass().getSimpleName()).append(':')
+                        .append(t.getMessage()).append("; ");
+            }
+        }
+        throw new KBoxException("no compatible heterogeneous V3 architecture (" + why + ")");
+    }
+
+    private static VmpTranslator.Result applyV1PostPasses(VmpTranslator.Result r, String key,
+                                                          com.kbox.core.vmp.VmpCoverageReport coverage,
+                                                          boolean controlFlow) {
+        try {
+            com.kbox.core.vmp.VmpPassPipeline.Result passes =
+                    com.kbox.core.vmp.VmpPassPipeline.apply(
+                            r.code, r.exceptions, controlFlow);
+            passes = com.kbox.core.vmp.VmpPassPipeline.verifyOrOriginal(r.code, r.exceptions, passes);
+            if (passes.rolledBack) {
+                coverage.addPassRollback(key, passes.verification.status.toString());
+                KBoxLog.warn("vmp", "Post-pass rolled back for " + key + ": "
+                        + passes.verification.status + " - " + passes.verification.detail);
+            }
+            int newMaxLocals = com.kbox.core.vmp.VmpPassPipeline.computeMaxLocals(passes.code);
+            return new VmpTranslator.Result(passes.code, r.cpRaw,
+                    Math.max(r.maxLocals, newMaxLocals),
+                    r.maxStack + (passes.code == r.code ? 0 : 1), r.argCount,
+                    passes.exceptions, r.retSort, 1);
+        } catch (Exception passEx) {
+            KBoxLog.warn("vmp", "VMP passes failed for " + key
+                    + ": " + passEx.getMessage() + " (using original code)");
+            return r;
+        }
+    }
+
+    private static void writeHeteroReport(Path workDir,
+                                          Map<String, VmpTranslator.Result> translated,
+                                          java.util.Set<String> injected) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            sb.append("KBOX VMP HETERO REPORT\n");
+            int[] counts = new int[8];
+            int ok = 0;
+            for (Map.Entry<String, VmpTranslator.Result> e : translated.entrySet()) {
+                com.kbox.core.vmp.HeteroVmp.Plan p = e.getValue().heteroPlan;
+                if (p == null) continue;
+                boolean done = injected.contains(e.getKey());
+                if (done) { ++ok; counts[p.arch.id]++; }
+                sb.append(done ? "INJECTED " : "FAILED   ").append(e.getKey())
+                  .append(" arch=").append(p.arch.key).append('/').append(p.arch.model)
+                  .append(" role=").append(p.roleName)
+                  .append(" backend=v").append(p.backendKind)
+                  .append(" engine=KH2/independent handlers=7 integrity=aead+crc")
+                  .append(" layers=").append(p.desc)
+                  .append(" schedule=");
+                for (int i = 0; i < p.schedule.length; ++i) {
+                    if (i > 0) sb.append(',');
+                    sb.append(p.schedule[i]);
+                }
+                sb.append(" coupling=").append(p.couplingDepth).append('\n');
+            }
+            sb.append("summary: injected=").append(ok).append('/').append(translated.size()).append('\n');
+            sb.append("arch_histogram:");
+            for (int i = 1; i <= 7; ++i) sb.append(' ').append(com.kbox.core.vmp.HeteroVmp.byId(i).key)
+                    .append('=').append(counts[i]);
+            sb.append('\n');
+            Files.createDirectories(workDir);
+            Files.write(workDir.resolve("vmp-hetero-report.txt"),
+                    sb.toString().getBytes(StandardCharsets.UTF_8));
+            KBoxLog.info(TAG, "  VMP hetero report: " + workDir.resolve("vmp-hetero-report.txt"));
+        } catch (IOException e) {
+            KBoxLog.warn(TAG, "  Could not write VMP hetero report: " + e.getMessage());
         }
     }
 

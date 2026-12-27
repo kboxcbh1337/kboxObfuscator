@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-label="KBox Obfuscator UI overview">
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0f172a"/><stop offset="1" stop-color="#172554"/></linearGradient>
+    <linearGradient id="btn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#06b6d4"/><stop offset="1" stop-color="#7c3aed"/></linearGradient>
+  </defs>
+  <rect width="1200" height="720" rx="18" fill="#07111f"/>
+  <rect x="0" y="0" width="1200" height="92" rx="18" fill="url(#top)"/>
+  <circle cx="40" cy="38" r="14" fill="url(#btn)"/><text x="66" y="43" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="700" fill="#f8fafc">KBox Obfuscator NextGen20261227</text>
+  <text x="66" y="68" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#93c5fd">Java/JVM Protection · kboXShield PE Protection · Evidence-First</text>
+  <text x="1030" y="52" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#c4b5fd">NextGen20261227</text>
+
+  <rect x="24" y="114" width="196" height="574" rx="14" fill="#0d1a2d" stroke="#243b5a"/>
+  <rect x="42" y="136" width="160" height="42" rx="9" fill="#172b49" stroke="#38bdf8"/><text x="62" y="163" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#e0f2fe">kboxObfuscator</text>
+  <rect x="42" y="188" width="160" height="42" rx="9" fill="#111f35" stroke="#334155"/><text x="62" y="215" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#94a3b8">kboXShield</text>
+  <text x="42" y="274" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#64748b">INPUT / OUTPUT</text>
+  <rect x="42" y="288" width="160" height="34" rx="7" fill="#0b1628" stroke="#334155"/><text x="54" y="310" font-family="Consolas, monospace" font-size="11" fill="#7dd3fc">app.jar</text>
+  <rect x="42" y="332" width="160" height="34" rx="7" fill="#0b1628" stroke="#334155"/><text x="54" y="354" font-family="Consolas, monospace" font-size="11" fill="#7dd3fc">app-protected.jar</text>
+  <rect x="42" y="394" width="160" height="44" rx="9" fill="url(#btn)"/><text x="83" y="421" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="white">RUN PROTECT</text>
+
+  <rect x="244" y="114" width="472" height="574" rx="14" fill="#0d1a2d" stroke="#243b5a"/>
+  <text x="268" y="150" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">Heterogeneous Java VMP</text>
+  <text x="268" y="172" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#94a3b8">Seven independent engines with full handler machines</text>
+  <rect x="268" y="194" width="424" height="64" rx="10" fill="#10213a" stroke="#0ea5e9"/>
+  <circle cx="292" cy="220" r="10" fill="#22d3ee"/><text x="312" y="218" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#e0f2fe">Enable heterogeneous VMP</text><text x="312" y="238" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#7dd3fc">KH2 · independent engines · V3 translation</text>
+  <text x="268" y="292" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#64748b">ARCHITECTURES</text>
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#e2e8f0">
+    <rect x="268" y="306" width="124" height="38" rx="8" fill="#142b49" stroke="#38bdf8"/><text x="292" y="330">A · Stack</text>
+    <rect x="404" y="306" width="124" height="38" rx="8" fill="#142b49" stroke="#818cf8"/><text x="428" y="330">B · Register</text>
+    <rect x="540" y="306" width="152" height="38" rx="8" fill="#142b49" stroke="#c084fc"/><text x="556" y="330">C · Dataflow</text>
+    <rect x="268" y="354" width="124" height="38" rx="8" fill="#142b49" stroke="#34d399"/><text x="282" y="378">D · Control</text>
+    <rect x="404" y="354" width="124" height="38" rx="8" fill="#142b49" stroke="#fbbf24"/><text x="426" y="378">E · Token</text>
+    <rect x="540" y="354" width="152" height="38" rx="8" fill="#142b49" stroke="#fb7185"/><text x="566" y="378">F · Hybrid</text>
+    <rect x="268" y="402" width="424" height="38" rx="8" fill="#142b49" stroke="#f59e0b"/><text x="438" y="426">G · Meta-interpreter</text>
+  </g>
+  <text x="268" y="478" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#64748b">CAMOUFLAGE / COUPLING / MUTATION / ADAPTATION</text>
+  <rect x="268" y="492" width="204" height="42" rx="8" fill="#10213a" stroke="#334155"/><text x="282" y="518" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#cbd5e1">Camouflage: level 2</text>
+  <rect x="482" y="492" width="210" height="42" rx="8" fill="#10213a" stroke="#334155"/><text x="498" y="518" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#cbd5e1">State coupling: level 2</text>
+  <rect x="268" y="548" width="204" height="42" rx="8" fill="#10213a" stroke="#334155"/><text x="282" y="574" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#cbd5e1">Dynamic mutation: on</text>
+  <rect x="482" y="548" width="210" height="42" rx="8" fill="#10213a" stroke="#334155"/><text x="500" y="574" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#cbd5e1">Runtime integrity: on</text>
+  <rect x="268" y="620" width="424" height="42" rx="8" fill="#13223a" stroke="#22d3ee"/><text x="286" y="646" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#a5f3fc">kboXShield multi-architecture VM controls are available on the dedicated product tab.</text>
+
+  <rect x="740" y="114" width="436" height="574" rx="14" fill="#0d1a2d" stroke="#243b5a"/>
+  <text x="764" y="150" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">Build Evidence</text>
+  <text x="764" y="172" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#94a3b8">Reports, coverage and heuristic reverse-difficulty score</text>
+  <rect x="764" y="194" width="188" height="84" rx="10" fill="#111f36" stroke="#22d3ee"/><text x="784" y="222" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#7dd3fc">INJECTED</text><text x="784" y="254" font-family="Consolas, monospace" font-size="25" font-weight="700" fill="#f8fafc">14 / 14</text>
+  <rect x="968" y="194" width="188" height="84" rx="10" fill="#111f36" stroke="#a78bfa"/><text x="988" y="222" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#c4b5fd">INDEPENDENT ENGINES</text><text x="988" y="254" font-family="Consolas, monospace" font-size="25" font-weight="700" fill="#f8fafc">7</text>
+  <rect x="764" y="294" width="392" height="150" rx="10" fill="#0a1424" stroke="#334155"/>
+  <text x="782" y="322" font-family="Consolas, monospace" font-size="11" fill="#6ee7b7">INJECTED app.HeteroE2e#chainA#(I)I arch=A/stack</text>
+  <text x="782" y="346" font-family="Consolas, monospace" font-size="11" fill="#7dd3fc">  engine=KH2/independent handlers=7 integrity=aead+crc</text>
+  <text x="782" y="370" font-family="Consolas, monospace" font-size="11" fill="#6ee7b7">INJECTED app.HeteroE2e#chainB#(I)I arch=B/register</text>
+  <text x="782" y="394" font-family="Consolas, monospace" font-size="11" fill="#7dd3fc">  schedule=B,A,C  coupling=2</text>
+  <text x="782" y="418" font-family="Consolas, monospace" font-size="11" fill="#cbd5e1">summary: injected=14/14</text>
+  <rect x="764" y="466" width="392" height="92" rx="10" fill="#111f36" stroke="#f59e0b"/>
+  <text x="784" y="494" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#fcd34d">Reverse Difficulty Assessment</text>
+  <rect x="784" y="510" width="330" height="15" rx="7" fill="#1e293b"/><rect x="784" y="510" width="258" height="15" rx="7" fill="#f59e0b"/>
+  <text x="784" y="544" font-family="Consolas, monospace" font-size="12" fill="#f8fafc">score: 78/100 · grade: hard</text>
+  <text x="764" y="594" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#94a3b8">Reports: vmp-coverage.txt · vmp-hetero-report.txt</text>
+  <text x="764" y="616" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#94a3b8">protection-report.txt · capability-report.txt</text>
+  <text x="764" y="656" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b">UI layout preview · actual desktop/web screenshot ships with the release</text>
+</svg>

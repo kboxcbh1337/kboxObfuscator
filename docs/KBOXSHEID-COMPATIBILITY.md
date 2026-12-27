@@ -56,7 +56,7 @@ java -jar kboxObfuscator.jar --shield-matrix samples\shield\ --shield-out shield
 | 运行时 | SEH / C++ 异常展开 | 已测 | x86/x64 PASS（含 `catch(int)` 类型匹配） |
 | 运行时 | chained unwind (`UNW_FLAG_CHAININFO`) | **未测试** | 打包器未平移链式 RUNTIME_FUNCTION |
 | 运行时 | 多线程并发调用导出 | **未测试** | — |
-| 运行时 | 反病毒/EDR 共存 | **未测试（已知风险）** | 默认 `defFlags` 已改为 `0`；需要防御时显式开启并自测 |
+| 运行时 | 反病毒/EDR 共存 | **未测试（已知风险）** | 显式 `defFlags` 默认 `0`，但 `runtimeIntegrity=true` 会自动附加 `0x2000`；需要全防御时显式开启并自测 |
 | 打包形态 | 独立 DLL 加壳 | 已测 | `--shield-dll` |
 | 打包形态 | JAR 内 `.dll` 原生库加壳 | 已测 | 混淆配置 `protectNativeLibs=true`（不同能力，勿混用） |
 
@@ -64,8 +64,8 @@ java -jar kboxObfuscator.jar --shield-matrix samples\shield\ --shield-out shield
 
 ## 3. 已知失败与限制
 
-1. **AV 活动期加载失败（已缓解）**：默认 `defFlags` 已从 `0x3FFFF` 改为 `0`，发布默认优先保证可加载；
-   需要主动防御时用 `--shield-def-flags 0x3FFFF` 显式开启，并在目标 AV 环境自测。
+1. **AV 活动期加载失败（已缓解）**：显式 `defFlags` 已从 `0x3FFFF` 改为 `0`，但默认 `runtimeIntegrity=true` 会附加 `KBOX_DEF_INTEGRITY (0x2000)`；
+   需要全防御时用 `--shield-def-flags 0x3FFFF` 显式开启，并在目标 AV 环境自测。
 2. **chained unwind 未处理**：`UNW_FLAG_CHAININFO` 的链式 `RUNTIME_FUNCTION` 未随节平移，
    该形态不得标注为支持。
 3. **序号导出**：只比较条目数量，未验证序号连续性。

@@ -33,7 +33,7 @@ public final class ProtectorCli {
 
     public static void main(String[] args) {
         // Java 8..27 startup compatibility line + advisory (never aborts).
-        com.kbox.core.compat.JavaRuntime.logStartup("KBox Obfuscator NextGen20261220");
+        com.kbox.core.compat.JavaRuntime.logStartup("KBox Obfuscator NextGen20261227");
         // 双击 / 无参数启动：默认打开桌面界面（命令行带参数才是指令操控）。
         if (args.length == 0) {
             launchGui(null, null, null, false);
@@ -95,6 +95,10 @@ public final class ProtectorCli {
         java.util.List<String> setOverrides = new java.util.ArrayList<>();
         java.util.List<String> optOverrides = new java.util.ArrayList<>();
         String vmpIsaOverride = null, jnicIsaOverride = null;
+        String vmpArchOverride = null;
+        Boolean vmpHeteroOverride = null;
+        Integer vmpCamouflageOverride = null, vmpStateCouplingOverride = null;
+        Boolean vmpMutationOverride = null;
         Boolean enableVmpOverride = null, enableJnicOverride = null;
         Boolean pumpOverride = null, vmpFullOverride = null, jnicFullOverride = null, allMaxOverride = null;
         // 常规混淆后置 AEG（Agent 路线）：让"混淆输出"直接带上运行期引导。
@@ -203,6 +207,13 @@ public final class ProtectorCli {
                 case "--jnic-isa": jnicIsaOverride = next(args, i++); break;
                 case "--vmp": enableVmpOverride = true; break;
                 case "--no-vmp": enableVmpOverride = false; break;
+                case "--vmp-hetero": vmpHeteroOverride = true; break;
+                case "--no-vmp-hetero": vmpHeteroOverride = false; break;
+                case "--vmp-arch": vmpArchOverride = next(args, i++); break;
+                case "--vmp-camouflage": vmpCamouflageOverride = Integer.parseInt(next(args, i++).trim()); break;
+                case "--vmp-state-coupling": vmpStateCouplingOverride = Integer.parseInt(next(args, i++).trim()); break;
+                case "--vmp-mutation": vmpMutationOverride = true; break;
+                case "--vmp-no-mutation": case "--no-vmp-mutation": vmpMutationOverride = false; break;
                 case "--jnic": enableJnicOverride = true; break;
                 case "--no-jnic": enableJnicOverride = false; break;
                 case "--pump": pumpOverride = true; break;
@@ -225,6 +236,9 @@ public final class ProtectorCli {
                     }
                     return;
                 }
+                case "--version": case "-V":
+                    System.out.println("KBox Obfuscator NextGen20261227");
+                    return;
                 case "--help": case "-h": printHelp(); return;
                 default:
                     System.err.println("Unknown argument: " + args[i]);
@@ -375,10 +389,15 @@ public final class ProtectorCli {
                 // In KBox "optimization" maps to control-flow obfuscation.
                 cfg.setObfuscateControlFlow(false);
             }
-            // NextGen20261220: complete CLI configuration coverage.
+            // NextGen20261227: complete CLI configuration coverage.
             // Order: config file -> explicit CLI shortcuts -> --set/--opt.
             // All paths share ConfigLoader.applySetting with config files.
             if (allMaxOverride != null) ConfigLoader.applySetting(cfg, "allMax", "true", true);
+            if (vmpHeteroOverride != null) ConfigLoader.applySetting(cfg, "vmpHetero", vmpHeteroOverride.toString(), true);
+            if (vmpArchOverride != null) ConfigLoader.applySetting(cfg, "vmpArchitectures", vmpArchOverride, true);
+            if (vmpCamouflageOverride != null) ConfigLoader.applySetting(cfg, "vmpCamouflage", vmpCamouflageOverride.toString(), true);
+            if (vmpStateCouplingOverride != null) ConfigLoader.applySetting(cfg, "vmpStateCoupling", vmpStateCouplingOverride.toString(), true);
+            if (vmpMutationOverride != null) ConfigLoader.applySetting(cfg, "vmpDynamicMutation", vmpMutationOverride.toString(), true);
             if (vmpIsaOverride != null) ConfigLoader.applySetting(cfg, "vmpIsa", vmpIsaOverride, true);
             if (jnicIsaOverride != null) ConfigLoader.applySetting(cfg, "jnicIsa", jnicIsaOverride, true);
             if (enableVmpOverride != null) ConfigLoader.applySetting(cfg, "enableVmp", enableVmpOverride.toString(), true);
@@ -653,7 +672,7 @@ public final class ProtectorCli {
     }
 
     private static void printHelp() {
-        System.out.println("KBox Obfuscator NextGen20261220 — JVM application protection and obfuscation");
+        System.out.println("KBox Obfuscator NextGen20261227 — JVM application protection and obfuscation");
         System.out.println("Usage: java -jar kbox-protector.jar --input <in.jar> --output <out.jar>");
         System.out.println("                                [--config kbox.conf] [--gui] [--verbose] [--debug-cf]");
         System.out.println("                                [--mc-preset NEOFORGE|FORGE|FABRIC|BUKKIT|MIXIN]");
@@ -687,13 +706,21 @@ public final class ProtectorCli {
         System.out.println("  --kx-no-authz           Disable KX authorization context");
         System.out.println("  --kx-no-leakage         Disable KX leakage model reporting");
         System.out.println();
-        System.out.println("  NextGen20261220 complete config coverage:");
+        System.out.println("  NextGen20261227 complete config coverage:");
         System.out.println("  --set KEY=VALUE          Override any ProtectionConfig key (strict; repeatable)");
         System.out.println("                           e.g. --set pumpTechnology.enabled=true --set pumpTechnology.semantic.spt=true");
         System.out.println("  --opt KEY=VALUE          Alias of --set (repeatable)");
         System.out.println("  --vmp-isa N              VMP ISA version (2 or 3)");
         System.out.println("  --jnic-isa N             JNIC ISA version (3 or 4)");
         System.out.println("  --vmp / --no-vmp         Enable/disable Java VMP");
+        System.out.println("  --vmp-hetero / --no-vmp-hetero");
+        System.out.println("                           Enable/disable Java heterogeneous VMP frontends");
+        System.out.println("  --vmp-arch SPEC          Architecture selection: auto|all|A-G list (e.g. a,b,g)");
+        System.out.println("                           Does not enable heterogeneous VMP by itself");
+        System.out.println("  --vmp-camouflage N       Heterogeneous camouflage level (0..2)");
+        System.out.println("  --vmp-state-coupling N   Cross-layer state coupling level (0..2)");
+        System.out.println("  --vmp-mutation / --vmp-no-mutation");
+        System.out.println("                           Enable/disable equivalent representation mutation");
         System.out.println("  --jnic / --no-jnic       Enable/disable native JNIC");
         System.out.println("  --pump / --no-pump       Enable/disable Pump Technology layer");
         System.out.println("  --vmp-full               Attempt every VMP-supported method (vmpCoverage=full)");
@@ -716,6 +743,7 @@ public final class ProtectorCli {
         System.out.println("  --include PATTERN        Class pattern to include (repeatable).");
         System.out.println("                           e.g. com/example/** com/foo/Bar");
         System.out.println("  --exclude PATTERN        Class pattern to exclude (repeatable).");
+        System.out.println("  --version, -V            Print version and exit");
         System.out.println("  --list-presets           List available Minecraft mod presets");
         System.out.println("  --shield IN.exe OUT.exe  kboXShield 独立功能线：PE 加壳（stub+VM 镜像+加密节）");
         System.out.println("  --aeg                    混淆后再走通用 AEG（Java 8–27 Agent 路线）：");

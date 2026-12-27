@@ -45,6 +45,12 @@ public final class VmpMethodInjector {
     private static final String INTERPRETER_V2_METHOD = "com/kbox/runtime/VmpInterpreterV2$V2Method";
     private static final String INTERPRETER_V3 = "com/kbox/runtime/VmpInterpreterV3";
     private static final String INTERPRETER_V3_METHOD = "com/kbox/runtime/VmpInterpreterV3$V3Method";
+    private static final String HETERO_RUNTIME = "com/kbox/runtime/HeteroVmpRuntime";
+    private static final String HETERO_METHOD = "com/kbox/runtime/HeteroVmpRuntime$HeteroMethod";
+    private static final String[] HETERO_ROLE_METHODS = {
+            "executeBusiness", "executeData", "executeState", "executeScheduler",
+            "executeToken", "executeHybrid", "executeHelper"
+    };
     private static final SecureRandom VMP_RNG = new SecureRandom();
 
     /** BrainfuckShield 强度（0=off）。>0 时每个 VMP 方法的密文流被重编码成磁带程序。 */
@@ -562,6 +568,32 @@ public final class VmpMethodInjector {
                 continue;
             }
             try {
+                if (r.heteroPlan != null) {
+                    if (bfLevel > 0) {
+                        throw new KBoxException("BrainfuckShield is incompatible with heterogeneous VMP");
+                    }
+                    if (r.isaVersion != VmpOpV3.VERSION) {
+                        throw new KBoxException("Heterogeneous VMP requires V3 translation, got ISA "
+                                + r.isaVersion);
+                    }
+                    String reason = v3IneligibleReason(cn, mn);
+                    if (reason != null) throw new KBoxException(reason);
+                    if (r.registerCount != r.maxLocals + r.maxStack + VmpTranslatorV3.SCRATCH_REGISTERS) {
+                        throw new KBoxException("V3 registerCount metadata disagrees with frame");
+                    }
+                    if ("<init>".equals(mn.name)) {
+                        injectV3ConstructorShell(cn, mn, r, idx);
+                    } else if ("<clinit>".equals(mn.name)) {
+                        injectV3ClinitShell(cn, mn, r, idx);
+                    } else {
+                        HeteroVmpProgram hp = HeteroVmpProgram.fromIndependent(
+                                r, cn.name, mn.name, mn.desc, r.heteroPlan);
+                        injectHetero(cn, mn, hp, idx);
+                    }
+                    injected.add(key);
+                    idx++;
+                    continue;
+                }
                 if (r.isaVersion == 1) {
                     EncryptedProgram ep = encrypt(r, bfLevel, bfBuildSalt, key);
                     inject(cn, mn, ep, idx);
@@ -912,8 +944,13 @@ public final class VmpMethodInjector {
         String bodyName = "$kboxv3ctor_" + idx;
         body.name = bodyName;
         cn.methods.add(body);
-        EncryptedV3Program ep = encryptV3(bodyResult, cn.name, body.name, body.desc);
-        injectV3(cn, body, ep, idx);
+        if (bodyResult.heteroPlan != null) {
+            injectHetero(cn, body, HeteroVmpProgram.fromIndependent(
+                    bodyResult, cn.name, body.name, body.desc, bodyResult.heteroPlan), idx);
+        } else {
+            EncryptedV3Program ep = encryptV3(bodyResult, cn.name, body.name, body.desc);
+            injectV3(cn, body, ep, idx);
+        }
 
         // Rebuild the real constructor: verifier-required prefix through the
         // super/this call, then invoke the V3 body static method and return.
@@ -967,8 +1004,13 @@ public final class VmpMethodInjector {
         clinit.tryCatchBlocks.clear();
         clinit.localVariables = null;
 
-        EncryptedV3Program ep = encryptV3(bodyResult, cn.name, body.name, body.desc);
-        injectV3(cn, body, ep, idx);
+        if (bodyResult.heteroPlan != null) {
+            injectHetero(cn, body, HeteroVmpProgram.fromIndependent(
+                    bodyResult, cn.name, body.name, body.desc, bodyResult.heteroPlan), idx);
+        } else {
+            EncryptedV3Program ep = encryptV3(bodyResult, cn.name, body.name, body.desc);
+            injectV3(cn, body, ep, idx);
+        }
         // injectV3 prepended metadata init to clinit; add the body invocation
         // immediately before the final RETURN.
         AbstractInsnNode ret = clinit.instructions.getLast();
@@ -1080,6 +1122,71 @@ public final class VmpMethodInjector {
         }
         mn.visitMethodInsn(Opcodes.INVOKESTATIC, INTERPRETER_V3, "execute",
                 "(L" + INTERPRETER_V3_METHOD + ";Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        unboxReturn(mn, retType);
+        mn.maxStack = 8 + argTypes.length;
+        mn.maxLocals = Math.max(mn.maxLocals, localIdx + 2);
+    }
+
+    /** Replaces one method with a heterogeneous VMP stub. */
+    private void injectHetero(ClassNode cn, MethodNode mn,
+                              HeteroVmpProgram hp, int idx) throws IOException {
+        String payloadField = "$vmphet_" + idx;
+        String methodField = "$vmphetm_" + idx;
+        cn.fields.add(field(cn, payloadField, "[B", true));
+        cn.fields.add(field(cn, methodField, "L" + HETERO_METHOD + ";", true));
+
+        MethodNode clinit = findOrCreateClinit(cn);
+        MethodNode initBuf = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+        emitByteArrayInit(initBuf, cn.name, payloadField, hp.envelope);
+        initBuf.visitTypeInsn(Opcodes.NEW, HETERO_METHOD);
+        initBuf.visitInsn(Opcodes.DUP);
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, payloadField, "[B");
+        initBuf.visitLdcInsn(hp.plan);
+        initBuf.visitMethodInsn(Opcodes.INVOKESPECIAL, HETERO_METHOD, "<init>",
+                "([BLjava/lang/String;)V", false);
+        initBuf.visitFieldInsn(Opcodes.PUTSTATIC, cn.name, methodField, "L" + HETERO_METHOD + ";");
+
+        initBuf.visitFieldInsn(Opcodes.GETSTATIC, cn.name, methodField, "L" + HETERO_METHOD + ";");
+        initBuf.visitLdcInsn(Type.getObjectType(cn.name));
+        initBuf.visitLdcInsn(cn.name);
+        initBuf.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/invoke/MethodHandles", "lookup",
+                "()Ljava/lang/invoke/MethodHandles$Lookup;", false);
+        initBuf.visitLdcInsn(mn.name);
+        initBuf.visitLdcInsn(mn.desc);
+        initBuf.visitMethodInsn(Opcodes.INVOKESTATIC, HETERO_RUNTIME, "bindOwner",
+                "(L" + HETERO_METHOD
+                        + ";Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodHandles$Lookup;"
+                        + "Ljava/lang/String;Ljava/lang/String;)L"
+                        + HETERO_METHOD + ";", false);
+        initBuf.visitInsn(Opcodes.POP);
+        clinit.instructions.insert(initBuf.instructions);
+        clinit.maxStack = Math.max(clinit.maxStack, 24);
+
+        int role = hp.meta == null ? 0 : hp.meta.role;
+        if (role < 0 || role >= HETERO_ROLE_METHODS.length) role = 0;
+        String roleMethod = HETERO_ROLE_METHODS[role];
+
+        Type[] argTypes = Type.getArgumentTypes(mn.desc);
+        Type retType = Type.getReturnType(mn.desc);
+        boolean isStatic = (mn.access & Opcodes.ACC_STATIC) != 0;
+        mn.instructions.clear();
+        if (mn.tryCatchBlocks != null) mn.tryCatchBlocks.clear();
+        mn.localVariables = null;
+        mn.visitFieldInsn(Opcodes.GETSTATIC, cn.name, methodField, "L" + HETERO_METHOD + ";");
+        if (isStatic) mn.visitInsn(Opcodes.ACONST_NULL);
+        else mn.visitVarInsn(Opcodes.ALOAD, 0);
+        pushInt(mn, argTypes.length);
+        mn.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        int localIdx = isStatic ? 0 : 1;
+        for (int i = 0; i < argTypes.length; i++) {
+            mn.visitInsn(Opcodes.DUP);
+            pushInt(mn, i);
+            loadAndBox(mn, argTypes[i], localIdx);
+            localIdx += argTypes[i].getSize();
+            mn.visitInsn(Opcodes.AASTORE);
+        }
+        mn.visitMethodInsn(Opcodes.INVOKESTATIC, HETERO_RUNTIME, roleMethod,
+                "(L" + HETERO_METHOD + ";Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
         unboxReturn(mn, retType);
         mn.maxStack = 8 + argTypes.length;
         mn.maxLocals = Math.max(mn.maxLocals, localIdx + 2);

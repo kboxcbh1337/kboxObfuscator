@@ -68,6 +68,8 @@ public final class VmInnerState {
     public static final int IH_STACK_WORDS = 28;
     public static final int IH_KEY = 32;
     public static final int IH_RESERVED = 48;
+    /** reserved[3]：内层镜像与逐 VM Meta 解释器绑定的跨层耦合令牌。 */
+    public static final int IH_COUPLING = IH_RESERVED + 12;
     public static final int IH_MAGIC_VAL = 0x4D56424B;
     public static final int IH_SIZE = 64;
 }

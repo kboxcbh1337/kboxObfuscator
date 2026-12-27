@@ -1,9 +1,7 @@
 package com.kbox.core.shield;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * SROX 语义保持型变换（构建期）。
@@ -179,6 +177,190 @@ final class SroxTransforms {
         }
         fn.insns = out;
         return true;
+    }
+
+    /**
+     * 数据流架构 C 的依赖调度：在无分支的纯计算基本块内，按
+     * RAW/WAR/WAW 依赖构建 DAG 并做稳定拓扑重排。块边界与跳转目标不变，
+     * 因此重排后程序语义严格保持；由 SROX 差分门再次验证。
+     */
+    static boolean dataflowSchedule(Ir.IrFunc fn, long seed) {
+        final List<Ir.IrInsn> insns = fn.insns;
+        final int n = insns.size();
+        if (n < 2) return false;
+
+        boolean[] leader = new boolean[n];
+        leader[0] = true;
+        for (int i = 0; i < n; ++i) {
+            int op = insns.get(i).op;
+            if (op == Ir.IR_JMP || op == Ir.IR_JCC) {
+                int t = insns.get(i).target;
+                if (t >= 0 && t < n) leader[t] = true;
+                if (i + 1 < n) leader[i + 1] = true;
+            }
+        }
+
+        boolean changed = false;
+        int start = 0;
+        for (int end = 1; end <= n; ++end) {
+            if (end != n && !leader[end]) continue;
+            int len = end - start;
+            if (len >= 2) {
+                boolean pure = true;
+                int[] rd = new int[len];
+                int[] wr = new int[len];
+                for (int k = 0; k < len; ++k) {
+                    Ir.IrInsn in = insns.get(start + k);
+                    if (!isPureScheduleInsn(in)) {
+                        pure = false;
+                        break;
+                    }
+                    int r = 0, w = 0;
+                    switch (in.op) {
+                        case Ir.IR_MOVI:
+                            w = mask(in.dst);
+                            break;
+                        case Ir.IR_MOV:
+                            r = mask(in.a);
+                            w = mask(in.dst);
+                            break;
+                        case Ir.IR_BIN:
+                        case Ir.IR_SETCC:
+                            r = mask(in.a) | mask(in.b);
+                            w = mask(in.dst);
+                            break;
+                        case Ir.IR_UN:
+                        case Ir.IR_LEA:
+                            r = mask(in.a);
+                            w = mask(in.dst);
+                            break;
+                        default:
+                            pure = false;
+                            break;
+                    }
+                    rd[k] = r;
+                    wr[k] = w;
+                }
+                if (pure) {
+                    // Edge i -> j when j depends on i via RAW, WAR or WAW.
+                    boolean[][] edge = new boolean[len][len];
+                    int[] indeg = new int[len];
+                    long[] prio = new long[len];
+                    for (int i = 0; i < len; ++i) {
+                        prio[i] = SroxSemantics.mix(seed
+                                ^ ((long) (start + i) * 0x9E3779B97F4A7C15L)
+                                ^ ((long) insns.get(start + i).op * 0xD6E8FEB86659FD93L));
+                        for (int j = i + 1; j < len; ++j) {
+                            if ((wr[i] & (rd[j] | wr[j])) != 0
+                                    || (rd[i] & wr[j]) != 0) {
+                                edge[i][j] = true;
+                                ++indeg[j];
+                            }
+                        }
+                    }
+                    boolean[] used = new boolean[len];
+                    List<Ir.IrInsn> ordered = new ArrayList<Ir.IrInsn>(len);
+                    for (int step = 0; step < len; ++step) {
+                        int pick = -1;
+                        for (int i = 0; i < len; ++i) {
+                            if (!used[i] && indeg[i] == 0
+                                    && (pick < 0 || prio[i] > prio[pick])) {
+                                pick = i;
+                            }
+                        }
+                        if (pick < 0) {
+                            ordered.clear();
+                            break;
+                        }
+                        used[pick] = true;
+                        ordered.add(cp(insns.get(start + pick)));
+                        for (int j = pick + 1; j < len; ++j) {
+                            if (edge[pick][j]) --indeg[j];
+                        }
+                    }
+                    if (ordered.size() == len) {
+                        for (int k = 0; k < len; ++k) {
+                            if (!sameInsn(insns.get(start + k), ordered.get(k))) {
+                                changed = true;
+                                break;
+                            }
+                        }
+                        for (int k = 0; k < len; ++k) {
+                            insns.set(start + k, ordered.get(k));
+                        }
+                    }
+                }
+            }
+            start = end;
+        }
+        return changed;
+    }
+
+    /**
+     * Token 架构 E 的操作数令牌前导：在入口用两个“入口不活跃”的临时
+     * 寄存器发射仅含随机令牌的混合链。寄存器结果均为死值，不改变真实
+     * 状态，却使静态操作数形态不再是裸常量。由语义门确认等价。
+     */
+    static boolean tokenPreamble(Ir.IrFunc fn, long seed) {
+        final List<Ir.IrInsn> insns = fn.insns;
+        final int n = insns.size();
+        if (n == 0 || fn.entry != 0) return false;
+        IrLiveness L = IrLiveness.compute(insns);
+        List<Integer> starts = new ArrayList<Integer>();
+        starts.add(Integer.valueOf(0));
+        // neverLiveAt 返回 BitSet；取两个入口不活跃的临时寄存器。
+        java.util.BitSet bs = L.neverLiveAt(starts);
+        int t = -1, u = -1;
+        for (int v = 16; v < 32; ++v) {
+            if (bs.get(v)) {
+                if (t < 0) t = v;
+                else { u = v; break; }
+            }
+        }
+        if (t < 0 || u < 0) return false;
+        long st = SroxSemantics.mix(seed ^ 0x544F4B454EL);
+        int a = (int) (st >>> 32) | 1;
+        int b = (int) SroxSemantics.mix(st) | 1;
+
+        final int guard = 4;
+        List<Ir.IrInsn> out = new ArrayList<Ir.IrInsn>(n + guard);
+        out.add(movi(t, a));
+        out.add(bin(Ir.IRB_XOR, t, t, t));       // t = 0（令牌混合）
+        out.add(movi(u, b));                     // u = b（随机令牌）
+        out.add(bin(Ir.IRB_ADD, u, u, t));       // u = b（保持等价）
+        for (Ir.IrInsn in : insns) {
+            Ir.IrInsn c = cp(in);
+            if ((c.op == Ir.IR_JMP || c.op == Ir.IR_JCC) && c.target >= 0) {
+                c.target += guard;
+            }
+            out.add(c);
+        }
+        fn.insns = out;
+        return true;
+    }
+
+    private static boolean isPureScheduleInsn(Ir.IrInsn in) {
+        switch (in.op) {
+            case Ir.IR_MOVI:
+            case Ir.IR_MOV:
+            case Ir.IR_BIN:
+            case Ir.IR_UN:
+            case Ir.IR_LEA:
+            case Ir.IR_SETCC:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static int mask(int v) {
+        return (v >= 0 && v < 32) ? (1 << v) : 0;
+    }
+
+    private static boolean sameInsn(Ir.IrInsn a, Ir.IrInsn b) {
+        return a.op == b.op && a.width == b.width && a.dst == b.dst
+                && a.a == b.a && a.b == b.b && a.sub == b.sub
+                && a.imm == b.imm && a.target == b.target;
     }
 
     // ---- 构造辅助 ----

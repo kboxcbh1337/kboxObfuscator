@@ -62,6 +62,13 @@ cc = C:/msys64/mingw64/bin/gcc.exe
 | `vmpMethod` | — | 显式方法列表 `owner#name#desc` |
 | `vmpExcludePrefix` | — | 排除包/类前缀 |
 | `mcForceVmp` | false | Mod 场景下强制保留 VMP |
+| `vmpHetero` | false | 开启 Java 异构 VMP 前端/表示层；需 `enableVmp = true` |
+| `vmpArchitectures`（别名 `vmpArch`） | `auto` | `auto` / `all` / 显式列表（如 `a,b,g`）/ `off`；不自动开启异构 |
+| `vmpCamouflage` | 1 | 伪装等级，运行时限制为 0–2 |
+| `vmpStateCoupling` | 1 | 跨层状态耦合等级，运行时限制为 0–2 |
+| `vmpDynamicMutation` | true | 在等价表示/调度模式间切换；不是跨后端迁移 |
+
+上述异构键只在 `enableVmp = true` 时生效；单独设置 `vmpArchitectures` 不会自动开启异构。A–G 前端/表示层与 V1/V2/V3 规范化后端、伪装角色、状态耦合及当前边界见 [JAVA-VMP-HETERO.md](JAVA-VMP-HETERO.md)。
 
 ## 5. JNIC
 

@@ -70,6 +70,13 @@ public final class ShieldCli {
         public Integer sroxMaxIrInsns;
         public String sroxReport;
         public Long sroxSeed;
+        public String vmArchitectures;
+        public Integer vmCamouflage;
+        public Integer vmStateCoupling;
+        public Boolean dynamicVm;
+        public Boolean runtimeIntegrity;
+        public Boolean reverseAssessment;
+        public String vmCompatMode;
         public boolean matrix;
         public boolean help;
     }
@@ -140,6 +147,14 @@ public final class ShieldCli {
         public final List<String> missingExports = new ArrayList<>();
         public boolean exportsPreserved = true;
         public String options = "";
+        public int vmCount;
+        public int virtualizedFunctions;
+        public String archHistogram = "";
+        public boolean perImageMeta;
+        public boolean runtimeIntegrity;
+        public int reverseDifficulty;
+        public String reverseGrade = "";
+        public String reverseAssessment = "";
 
         public String toJson() {
             StringBuilder sb = new StringBuilder(1024);
@@ -156,6 +171,14 @@ public final class ShieldCli {
                     .append(",\"exportsAfter\":").append(arr(exportsAfter))
                     .append(",\"missingExports\":").append(arr(missingExports))
                     .append(",\"options\":\"").append(esc(options)).append('"')
+                    .append(",\"vmCount\":").append(vmCount)
+                    .append(",\"virtualizedFunctions\":").append(virtualizedFunctions)
+                    .append(",\"archHistogram\":\"").append(esc(archHistogram)).append('"')
+                    .append(",\"perImageMeta\":").append(perImageMeta)
+                    .append(",\"runtimeIntegrity\":").append(runtimeIntegrity)
+                    .append(",\"reverseDifficulty\":").append(reverseDifficulty)
+                    .append(",\"reverseGrade\":\"").append(esc(reverseGrade)).append('"')
+                    .append(",\"reverseAssessment\":\"").append(esc(reverseAssessment)).append('"')
                     .append('}');
             return sb.toString();
         }
@@ -194,17 +217,43 @@ public final class ShieldCli {
         if (a.sroxMaxIrInsns != null) opt.sroxMaxIrInsns = a.sroxMaxIrInsns;
         if (a.sroxReport != null) opt.sroxReport = a.sroxReport;
         if (a.sroxSeed != null) opt.sroxSeed = a.sroxSeed;
-        r.options = "arch=" + opt.arch + ",defFlags=0x" + Integer.toHexString(opt.defFlags)
+        if (a.vmArchitectures != null) opt.vmArchitectures = a.vmArchitectures;
+        if (a.vmCamouflage != null) opt.vmCamouflage = Math.max(0, Math.min(2, a.vmCamouflage));
+        if (a.vmStateCoupling != null) opt.vmStateCoupling = Math.max(0, Math.min(2, a.vmStateCoupling));
+        if (a.dynamicVm != null) opt.dynamicVm = a.dynamicVm;
+        if (a.runtimeIntegrity != null) opt.runtimeIntegrity = a.runtimeIntegrity;
+        if (a.reverseAssessment != null) opt.reverseAssessment = a.reverseAssessment;
+        if (a.vmCompatMode != null) opt.vmCompatMode = a.vmCompatMode;
+        HeteroVm.validateSpec(opt.vmArchitectures);
+        r.options = "arch=" + opt.arch + ",defFlags=0x" + Integer.toHexString(opt.effectiveDefFlags())
                 + ",defPolicy=" + opt.defPolicy + ",delay=" + opt.defDelayLoops
                 + ",ticks=" + opt.defTimingTicks
                 + ",marked=" + opt.virtualizeMarkedSections
                 + ",irMutation=" + opt.irMutation
                 + ",cfgFlatten=" + opt.cfgFlatten + ",virtualizeFunctions=" + opt.virtualizeFunctions
                 + ",srox=" + opt.srox + "/" + opt.sroxLevel + "/rounds=" + opt.sroxRounds
-                + "/verify=" + opt.sroxVerifyRuns + "/maxIr=" + opt.sroxMaxIrInsns;
+                + "/verify=" + opt.sroxVerifyRuns + "/maxIr=" + opt.sroxMaxIrInsns
+                + ",vmArch=" + opt.vmArchitectures
+                + ",camouflage=" + opt.vmCamouflage
+                + ",coupling=" + opt.vmStateCoupling
+                + ",dynamicVm=" + opt.dynamicVm
+                + ",runtimeIntegrity=" + opt.runtimeIntegrity
+                + ",compat=" + opt.vmCompatMode;
         if (out.getParent() != null) Files.createDirectories(out.getParent());
         StringBuilder log = new StringBuilder();
-        boolean packed = ShieldPacker.pack(in.toString(), out.toString(), opt, log);
+        ShieldPacker.PackSummary sum = ShieldPacker.packDetailed(
+                in.toString(), out.toString(), opt, log);
+        r.vmCount = sum.vmCount;
+        r.virtualizedFunctions = sum.virtualizedFunctions;
+        r.archHistogram = HeteroVm.histogram(sum.archCounts);
+        r.perImageMeta = sum.perImageMeta;
+        r.runtimeIntegrity = sum.runtimeIntegrity;
+        if (sum.assessment != null) {
+            r.reverseDifficulty = sum.assessment.score;
+            r.reverseGrade = sum.assessment.grade;
+            r.reverseAssessment = sum.assessment.toText();
+        }
+        boolean packed = sum.ok;
         if (!packed) {
             r.ok = false;
             r.error = lastError(log);
@@ -254,10 +303,10 @@ public final class ShieldCli {
 
     private static String lastError(StringBuilder log) {
         String s = log.toString();
-        for (String line : s.split("\n")) {
-            if (line.contains("ERROR") || line.contains("[ERROR]") || line.contains("失败")) {
-                return line.trim();
-            }
+        String[] lines = s.split("\n");
+        for (int i = lines.length - 1; i >= 0; --i) {
+            String line = lines[i].trim();
+            if (!line.isEmpty()) return line;
         }
         return s.length() > 300 ? s.substring(0, 300) : s.trim();
     }
@@ -489,6 +538,27 @@ public final class ShieldCli {
                 case "--shield-srox-max-ir": a.sroxMaxIrInsns = Integer.parseInt(next(argv, i++)); break;
                 case "--shield-srox-report": a.sroxReport = next(argv, i++); break;
                 case "--shield-seed": a.sroxSeed = (long) parseHex(next(argv, i++)); break;
+                case "--shield-vm-arch": {
+                    String v = next(argv, i++);
+                    HeteroVm.validateSpec(v);
+                    a.vmArchitectures = v;
+                    break;
+                }
+                case "--shield-vm-camouflage": a.vmCamouflage = Integer.parseInt(next(argv, i++)); break;
+                case "--shield-vm-state-coupling": a.vmStateCoupling = Integer.parseInt(next(argv, i++)); break;
+                case "--shield-vm-mutation": a.dynamicVm = true; break;
+                case "--shield-no-vm-mutation": a.dynamicVm = false; break;
+                case "--shield-runtime-integrity": a.runtimeIntegrity = true; break;
+                case "--shield-no-runtime-integrity": a.runtimeIntegrity = false; break;
+                case "--shield-no-reverse-assessment": a.reverseAssessment = false; break;
+                case "--shield-vm-compat": {
+                    String v = next(argv, i++).trim().toLowerCase(Locale.ROOT);
+                    if (!v.equals("auto") && !v.equals("best-effort") && !v.equals("strict")) {
+                        throw new IllegalArgumentException("--shield-vm-compat 仅支持 auto|best-effort|strict");
+                    }
+                    a.vmCompatMode = v;
+                    break;
+                }
                 default:
                     if (s.startsWith("-")) throw new IllegalArgumentException("未知参数: " + s);
                     break;
@@ -530,6 +600,14 @@ public final class ShieldCli {
         System.out.println("  --shield-srox-max-ir N         skip SROX above this IR size");
         System.out.println("  --shield-srox-report <file>    per-build SROX report (differentiation evidence)");
         System.out.println("  --shield-seed 0xNNNN           deterministic build seed");
+        System.out.println("  --shield-vm-arch auto|all|a,c  heterogeneous VM set (A stack, B reg, C dataflow,");
+        System.out.println("                                 D control-flow, E token, F hybrid, G meta)");
+        System.out.println("  --shield-vm-camouflage 0..2    dynamic camouflage level");
+        System.out.println("  --shield-vm-state-coupling 0..2 cross-layer inner/Meta state coupling");
+        System.out.println("  --shield-no-vm-mutation        keep architecture selection stable across builds");
+        System.out.println("  --shield-no-runtime-integrity  disable automatic KBOX_DEF_INTEGRITY (default on)");
+        System.out.println("  --shield-no-reverse-assessment omit heuristic reverse-difficulty assessment");
+        System.out.println("  --shield-vm-compat auto|best-effort|strict compatibility policy");
         System.out.println();
         System.out.println("Export table is compared before/after; a missing export fails the run (exit 4).");
     }

@@ -286,6 +286,11 @@ public final class ConfigLoader {
             case "failOnNativeError": cfg.setFailOnNativeError(bool(val)); break;
             case "nativeCoverage": cfg.setJnicFullCoverage(val.trim().equalsIgnoreCase("full")); break;
             case "vmpCoverage": cfg.setVmpFullCoverage(val.trim().equalsIgnoreCase("full")); break;
+            case "vmpHetero": cfg.setVmpHetero(bool(val)); break;
+            case "vmpArchitectures": case "vmpArch": cfg.setVmpArchitectures(val); break;
+            case "vmpCamouflage": cfg.setVmpCamouflage(intVal(val, 1)); break;
+            case "vmpStateCoupling": cfg.setVmpStateCoupling(intVal(val, 1)); break;
+            case "vmpDynamicMutation": cfg.setVmpDynamicMutation(bool(val)); break;
             case "cc": cfg.setCc(val.isEmpty() ? null : val); break;
             case "nativeShell": cfg.setNativeShell(intVal(val, 0)); break;
             case "protectNativeLibs": cfg.setProtectNativeLibs(bool(val)); break;
@@ -404,7 +409,9 @@ public final class ConfigLoader {
             case "pumpTechnology.compatibilityEngine.acf": case "pumpTechnology.reportDir":
             case "flattenerMinInsns": case "flattenerMin": case "flattenerMaxInsns": case "flattenerMax":
             case "stringEncryptionStrength": case "mbaRewrite": case "sedVx": case "sedVxMaxSlices": case "sedVxBudget":
-            case "jnicEplDriven": case "failOnNativeError": case "nativeCoverage": case "vmpCoverage": case "cc":
+            case "jnicEplDriven": case "failOnNativeError": case "nativeCoverage": case "vmpCoverage":
+            case "vmpHetero": case "vmpArchitectures": case "vmpArch": case "vmpCamouflage":
+            case "vmpStateCoupling": case "vmpDynamicMutation": case "cc":
             case "nativeShell": case "protectNativeLibs": case "shieldNativeOutput": case "nativeSrox":
             case "nativeSroxLevel": case "nativeSroxReport": case "brainfuckMcHybrid": case "licPublicKey":
             case "licensePublicKey": case "licAppSecret": case "licenseAppSecret": case "neverFail":

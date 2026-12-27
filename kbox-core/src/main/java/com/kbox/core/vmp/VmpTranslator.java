@@ -65,6 +65,8 @@ public final class VmpTranslator {
         public final int isaVersion;
         /** Physical register count for register-machine ISA v3; legacy ISAs use maxLocals + maxStack. */
         public final int registerCount;
+        /** Non-null when this method is wrapped by the Java heterogeneous VMP layer. */
+        public HeteroVmp.Plan heteroPlan;
         public Result(byte[] code, Object[] cpRaw, int maxLocals, int maxStack,
                       int argCount, int[][] exceptions) {
             this(code, cpRaw, maxLocals, maxStack, argCount, exceptions,

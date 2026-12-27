@@ -113,7 +113,7 @@ public final class ShieldPacker {
             return 2;
         }
         StringBuilder log = new StringBuilder();
-        return packCore(pos.get(0), pos.get(1), opts, log);
+        return packCore(pos.get(0), pos.get(1), opts, log, new PackSummary());
     }
 
     private static int parseInt(String s, int def) {
@@ -143,12 +143,47 @@ public final class ShieldPacker {
      * @return true 表示打包成功
      */
     public static boolean pack(String inPath, String outPath, ShieldOptions opts, StringBuilder log) {
+        return packDetailed(inPath, outPath, opts, log).ok;
+    }
+
+    /** Detailed result consumed by CLI/UI reports. */
+    public static final class PackSummary {
+        public boolean ok;
+        public int vmCount;
+        public int virtualizedFunctions;
+        public int functionsSeen;
+        public int functionsSkipped;
+        public int liftSkipped;
+        public int imageSkipped;
+        public int metaImages;
+        public final int[] archCounts = new int[HeteroVm.ARCH_COUNT];
+        public boolean runtimeIntegrity;
+        public boolean perImageMeta;
+        public String adaptation = "";
+        public ReverseDifficulty.Assessment assessment;
+    }
+
+    /**
+     * Detailed pack entry point. Never throws for ordinary pack failures; the
+     * returned summary always describes whether an output was produced.
+     */
+    public static PackSummary packDetailed(String inPath, String outPath,
+                                           ShieldOptions opts, StringBuilder log) {
+        ShieldOptions use = opts == null ? new ShieldOptions() : opts;
+        PackSummary summary = new PackSummary();
         StringBuilder local = new StringBuilder();
-        int rc = packCore(inPath, outPath, opts == null ? new ShieldOptions() : opts, local);
+        int rc;
+        try {
+            rc = packCore(inPath, outPath, use, local, summary);
+        } catch (IllegalArgumentException e) {
+            error(local, "kbox_packer: invalid option: " + e.getMessage());
+            rc = 1;
+        }
+        summary.ok = rc == 0;
         if (log != null) {
             log.append(local);
         }
-        return rc == 0;
+        return summary;
     }
 
     /** 对应 C++ {@code fprintf(stderr, "usage: kbox_packer <input.exe> <output.exe>\n")}。 */
@@ -191,13 +226,17 @@ public final class ShieldPacker {
                                        StringBuilder log, SroxReport rep, int funcRva) {
         SroxEngine.Chosen ch = (opts.srox && opts.sroxLevel > 0 && rep != null)
                 ? SroxEngine.select(fn, opts, rep, funcRva, log)
-                : SroxEngine.legacy(fn, opts, opts.sroxSeed);
+                : SroxEngine.legacy(fn, opts, opts.sroxSeed, funcRva);
         if (ch == null) {
             return null;
         }
         VmFunc vf = new VmFunc();
         vf.image = ch.image;
         vf.desc = ch.desc;
+        vf.plan = ch.plan != null ? ch.plan
+                : HeteroVm.plan(HeteroVm.archOfImage(ch.image), opts, opts.sroxSeed, 0);
+        HeteroVm.stampHeader(vf.image, vf.plan, opts.vmStateCoupling,
+                opts.sroxSeed ^ ((long) funcRva << 17) ^ vf.plan.arch.id);
         return vf;
     }
 
@@ -459,11 +498,15 @@ public final class ShieldPacker {
 
     /** 对应 C++ {@code struct VmFunc}。 */
     private static final class VmFunc {
-        int targetRva = 0;      // 被虚拟化函数 RVA（0 = 内置自检镜像）
-        int entryRaw = 0;       // 函数首字节在文件内的偏移
-        int trampRva = 0;       // 该函数的 trampoline RVA
-        byte[] image;           // VM 镜像
-        String desc = "";       // 日志描述（family/dispatch/变异/平坦化）
+        int targetRva = 0;          // 被虚拟化函数 RVA（0 = 内置自检镜像）
+        int entryRaw = 0;           // 函数首字节在文件内的偏移
+        int trampRva = 0;           // 该函数的 trampoline RVA
+        byte[] image;               // 内层 VM 镜像
+        HeteroVm.Plan plan;         // 异构架构/伪装/后端计划
+        byte[] metaImage;           // 该镜像专属的 Meta 解释器镜像
+        int metaSeed;
+        int coupling;
+        String desc = "";           // 日志描述（架构/dispatch/变异/平坦化）
     }
 
     /** 对应 C++ {@code struct DllCtx}。 */
@@ -476,7 +519,8 @@ public final class ShieldPacker {
     // ================= 主流程 =================
 
     /** 完整打包流程（对应 C++ 的 main 主体）。返回 0 成功 / 1 失败。 */
-    private static int packCore(String inPath, String outPath, ShieldOptions opts, StringBuilder log) {
+    private static int packCore(String inPath, String outPath, ShieldOptions opts,
+                                StringBuilder log, PackSummary summary) {
         // ---- 读入输入文件 ----
         Vec file = new Vec();
         StringBuilder err = new StringBuilder();
@@ -638,6 +682,20 @@ public final class ShieldPacker {
                     + " verify_runs=" + opts.sroxVerifyRuns
                     + " seed=" + String.format("%016x", opts.sroxSeed));
         }
+        {
+            List<HeteroVm.Arch> archs = HeteroVm.enabledForBuild(opts, opts.sroxSeed);
+            StringBuilder an = new StringBuilder();
+            for (HeteroVm.Arch a : archs) {
+                if (an.length() > 0) an.append(',');
+                an.append(a.key).append('/').append(a.cliName);
+            }
+            info(log, "  vm-arch: spec=" + opts.vmArchitectures
+                    + " enabled=" + an
+                    + " camouflage=" + opts.vmCamouflage
+                    + " coupling=" + opts.vmStateCoupling
+                    + " dynamic=" + opts.dynamicVm
+                    + " integrity=" + opts.runtimeIntegrity);
+        }
 
         if (!is64) {
             info(log, "  vm: x86 输入仅做加壳（虚拟化管线为 x64）");
@@ -749,6 +807,18 @@ public final class ShieldPacker {
                         + ", 过短=" + skipShort + ", 重叠=" + skipOverlap
                         + ", 非执行节=" + skipSection + ", 入口函数=" + skipEntry
                         + ", 偏移越界=" + skipOffset + "）");
+                if (summary != null) {
+                    summary.functionsSeen += rfs.size();
+                    summary.functionsSkipped += skipCount + skipShort + skipOverlap
+                            + skipSection + skipEntry + skipOffset;
+                    summary.liftSkipped += skipLift;
+                    summary.imageSkipped += skipImage;
+                }
+                if ("strict".equalsIgnoreCase(opts.vmCompatMode) && vmFuncCount < rfs.size()) {
+                    error(log, "  vm: strict 兼容策略拒绝部分覆盖（translated="
+                            + vmFuncCount + "/" + rfs.size() + "）");
+                    return 1;
+                }
             }
 
             // ---- .textvm* 标记节整节回退（节内无任何函数被虚拟化时） ----
@@ -765,25 +835,36 @@ public final class ShieldPacker {
                 if (covered) {
                     continue;
                 }
+                if (summary != null) summary.functionsSeen++;
                 if (s.rawSize == 0
                         || Integer.compareUnsigned(s.rawPtr + s.rawSize, file.size()) > 0) {
+                    if (summary != null) summary.functionsSkipped++;
                     continue;
                 }
                 if (Integer.compareUnsigned(epRva, s.virtualAddress) >= 0
                         && Integer.compareUnsigned(epRva, s.virtualAddress + span) < 0) {
                     error(log, "  vm: " + s.name
                             + " 含入口点且无函数级覆盖，整节回退跳过（EP=0x" + hx(epRva) + "）");
+                    if (summary != null) summary.functionsSkipped++;
                     continue;
                 }
                 Ir.IrDiag diag = new Ir.IrDiag();
                 Ir.IrFunc fn = LiftX64.liftX64Func(file.array(), s.rawPtr, s.rawSize, diag);
                 if (!diag.ok) {
                     error(log, "  vm: " + s.name + " 提升失败（bad_off=" + diag.badOff + "）→ 跳过");
+                    if (summary != null) {
+                        summary.functionsSkipped++;
+                        summary.liftSkipped++;
+                    }
                     continue;
                 }
                 VmFunc vf = buildVmImage(fn, opts, log, sroxRep, s.virtualAddress);
                 if (vf == null) {
                     error(log, "  vm: " + s.name + " 编译/镜像构建失败 → 跳过");
+                    if (summary != null) {
+                        summary.functionsSkipped++;
+                        summary.imageSkipped++;
+                    }
                     continue;
                 }
                 vf.targetRva = s.virtualAddress;
@@ -974,6 +1055,9 @@ public final class ShieldPacker {
             }
             VmFunc vf = new VmFunc();
             vf.image = res.image;
+            vf.plan = HeteroVm.defaultPlan(opts, opts.sroxSeed ^ opt.seed);
+            HeteroVm.stampHeader(vf.image, vf.plan, opts.vmStateCoupling,
+                    opts.sroxSeed ^ opt.seed);
             info(log, "  vm: 内置自检镜像 size=" + vf.image.length
                     + " dispatch=" + opt.dispatch + " seed=" + hx8(opt.seed));
             vms.add(vf);
@@ -984,21 +1068,8 @@ public final class ShieldPacker {
         // 内层镜像头 reserved[0]（Meta 相对字节增量）/ reserved[1]（Meta 字节数）。
         // 运行期 kbox_vm_run 据此定位并进入外层 Meta VM，由"被编译成 Meta 字节码
         // 的内层解释器"执行内层镜像——内层 native 解释器不再存在（x64/x86 一致）。
-        // Meta 镜像与宿主指针宽度无关，x86 与 x64 共享同一生成器。
-        byte[] metaImg;
-        {
-            byte[] mseedBuf = new byte[4];
-            randomBytes(mseedBuf, 0, 4);
-            int mseed = Bin.i32(mseedBuf, 0);
-            mseed |= 1;
-            VmMeta.MetaBuildResult mb = MetaInner.vmBuildInnerMeta(mseed);
-            if (!mb.ok) {
-                error(log, "kbox_packer: vm_build_inner_meta failed: err=" + mb.err);
-                return 1;
-            }
-            metaImg = mb.image;
-            info(log, "  vm-meta: nested size=" + metaImg.length + " seed=" + hx8(mseed));
-        }
+        // Meta 镜像与宿主指针宽度无关；每个 VM 镜像使用独立 Meta 程序并绑定
+        // 内层头 reserved[3] 的跨层耦合令牌（见下方逐镜像生成）。
         // ---- 自检过滤：不可预演的镜像回退为非虚拟化 ----
         // Java 侧执行引擎没有宿主地址空间：REG_LD/REG_ST 与无回调的 REG_NATIVE
         // 一律返回 VM_ERR_FAULT。运行期汇编引擎执行的是真实内存访问，因此这两类
@@ -1060,26 +1131,65 @@ public final class ShieldPacker {
                 }
                 vmExpect[i] = out[0];
                 info(log, "  vm[" + i + "]: size=" + vms.get(i).image.length
+                        + " arch=" + HeteroVm.archOfImage(vms.get(i).image).key
                         + " in=" + hx8(vmIn[i]) + " expect=" + hx8(vmExpect[i])
                         + " target=" + hx(vms.get(i).targetRva));
             }
+        }
+
+        // ---- 逐镜像生成 Meta 解释器 + 跨层耦合令牌 ----
+        int metaGenerated = 0;
+        for (int i = 0; i < vms.size(); ++i) {
+            VmFunc vf = vms.get(i);
+            if (vf.plan == null) {
+                vf.plan = HeteroVm.plan(HeteroVm.archOfImage(vf.image), opts, opts.sroxSeed, 0);
+            }
+            int innerKey0 = Bin.i32(vf.image, VmIsa.IH_KEY);
+            int innerKey1 = Bin.i32(vf.image, VmIsa.IH_KEY + 4);
+            long mz = opts.sroxSeed
+                    ^ ((long) vf.targetRva * 0x9E3779B97F4A7C15L)
+                    ^ ((long) (vf.plan.arch.id * 0x45D9F3B) << 13)
+                    ^ (((long) innerKey0 << 32) ^ (innerKey1 & 0xFFFFFFFFL));
+            int mseed = (int) SroxSemantics.mix(mz) | 1;
+            int coupling = opts.vmStateCoupling > 0
+                    ? HeteroVm.couplingToken(opts.sroxSeed, vf.targetRva,
+                            vf.plan.arch.id, mseed)
+                    : 0;
+            Bin.w32(vf.image, VmInnerState.IH_COUPLING, coupling);
+            VmMeta.MetaBuildResult mb = MetaInner.vmBuildInnerMeta(mseed, coupling);
+            if (!mb.ok || mb.image == null || mb.image.length == 0) {
+                error(log, "kbox_packer: per-VM vm_build_inner_meta failed: err=" + mb.err);
+                return 1;
+            }
+            vf.metaSeed = mseed;
+            vf.metaImage = mb.image;
+            vf.coupling = coupling;
+            ++metaGenerated;
+        }
+        if (metaGenerated > 0) {
+            info(log, "  vm-meta: per-VM nested images=" + metaGenerated
+                    + " state_coupling=" + (opts.vmStateCoupling > 0 ? "bound" : "off"));
         }
         int[] vmImgOff = new int[vms.size()];
         byte[][] vmBlobs = new byte[vms.size()][];
         int vmTotal = 0;
         for (int i = 0; i < vms.size(); ++i) {
-            final int innerSz = vms.get(i).image.length;
+            final VmFunc vf = vms.get(i);
+            final int innerSz = vf.image.length;
             Vec blob = new Vec();
-            blob.append(vms.get(i).image, 0, innerSz);
+            blob.append(vf.image, 0, innerSz);
             int unit = innerSz;
-            if (metaImg.length != 0) {
+            final byte[] mimg = vf.metaImage;
+            if (mimg != null && mimg.length != 0) {
                 final int metaOff = Bin.alignUp(innerSz, 16);   // Meta 相对增量
-                final int msz = metaImg.length;
+                final int msz = mimg.length;
                 blob.resize(metaOff);
-                blob.append(metaImg, 0, msz);
+                blob.append(mimg, 0, msz);
                 // 回填内层镜像头 reserved[0]/reserved[1]（header 为明文）
                 w32(blob, 48, metaOff);
                 w32(blob, 52, msz);
+                // 保留已写入 reserved[3] 的耦合令牌。
+                w32(blob, VmInnerState.IH_COUPLING, vf.coupling);
                 unit = metaOff + msz;
             }
             vmImgOff[i] = vmTotal;
@@ -1423,7 +1533,7 @@ public final class ShieldPacker {
             // ---- 运行期防御（第 5 项）：x64 / x86 两侧同一套检查与响应 ----
             // 完整性覆盖区 = blob 代码区 [entry_off, iat_off)：不含配置区（packer 写）
             // 与 stub 自身 IAT（loader 写），运行期不得被修改。
-            Bin.w32(cfg, KboxFormat.CFG_DEF_FLAGS, opts.defFlags); // 运行期检测位掩码
+            Bin.w32(cfg, KboxFormat.CFG_DEF_FLAGS, opts.effectiveDefFlags()); // 运行期检测位掩码
             Bin.w32(cfg, KboxFormat.CFG_DEF_POLICY, opts.defPolicy); // 分级响应策略位
             Bin.w32(cfg, KboxFormat.CFG_DEF_REPORT_RVA, reportRva);
             Bin.w32(cfg, KboxFormat.CFG_DEF_INTEG_RVA, stubRva + sa.entryOff);
@@ -1597,6 +1707,49 @@ public final class ShieldPacker {
                 + " tramp=" + trampCount
                 + " recs=" + hx(recsRva)
                 + " engine=" + hx(vmEngineRva) + "+" + hx(engineSize));
+        if (summary != null) {
+            summary.vmCount = vms.size();
+            summary.metaImages = metaGenerated;
+            summary.perImageMeta = metaGenerated == vms.size() && metaGenerated > 0;
+            summary.runtimeIntegrity = (opts.effectiveDefFlags()
+                    & KboxFormat.KBOX_DEF_INTEGRITY) != 0;
+            int translated = 0;
+            for (VmFunc f : vms) {
+                if (f.targetRva == 0) continue;       // 内置自检镜像不计入覆盖率
+                ++translated;
+                if (f.plan != null && f.plan.arch != null) {
+                    summary.archCounts[f.plan.arch.id - 1]++;
+                }
+            }
+            summary.virtualizedFunctions = translated;
+            summary.adaptation = "translated=" + translated
+                    + "/" + summary.functionsSeen
+                    + ", skipped=" + summary.functionsSkipped
+                    + " (lift=" + summary.liftSkipped
+                    + ", image=" + summary.imageSkipped + ")"
+                    + ", mode=" + opts.vmCompatMode;
+            for (int a = 0; a < summary.archCounts.length; ++a) {
+                if (summary.archCounts[a] > 0) {
+                    HeteroVm.Arch arch = HeteroVm.byId(a + 1);
+                    info(log, "  vm-arch[" + arch.key + "/" + arch.model + "]: "
+                            + summary.archCounts[a]);
+                }
+            }
+            info(log, "  adaptation: " + summary.adaptation);
+            if (opts.reverseAssessment) {
+                int effectiveMeta = summary.perImageMeta ? translated
+                        : Math.min(translated, metaGenerated);
+                ReverseDifficulty.Assessment assessment = ReverseDifficulty.assess(
+                        opts, summary.archCounts, translated, summary.functionsSeen,
+                        summary.functionsSkipped, effectiveMeta, summary.runtimeIntegrity);
+                summary.assessment = assessment;
+                String at = assessment.toText();
+                for (String line : at.split("\n")) {
+                    info(log, "  assessment: " + line);
+                }
+                if (sroxRep != null) sroxRep.setAssessment(at);
+            }
+        }
         // ---- 加壳产物自检（PE 结构 + KboxConfig 可解密性） ----
         // 目的：把「能写出但 Windows 直接拒载」这类问题在打包阶段就暴露出来。
         try {

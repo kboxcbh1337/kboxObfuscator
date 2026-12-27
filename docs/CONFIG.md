@@ -1,6 +1,6 @@
 # KBox Obfuscator NextGen Configuration
 
-This is a concise reference for common options in release `NextGen20261220` (Maven version `NextGen20261220`). The parser uses plain `key = value` lines; `#` and `;` start comments. CLI, GUI, and Maven plugin use the same `ProtectionConfig` model. The complete accepted-key mapping lives in [ConfigLoader.java](../kbox-core/src/main/java/com/kbox/core/config/ConfigLoader.java), and defaults and validation live in [ProtectionConfig.java](../kbox-core/src/main/java/com/kbox/core/config/ProtectionConfig.java).
+This is a concise reference for common options in release `NextGen20261227` (Maven version `NextGen20261227`). The parser uses plain `key = value` lines; `#` and `;` start comments. CLI, GUI, and Maven plugin use the same `ProtectionConfig` model. The complete accepted-key mapping lives in [ConfigLoader.java](../kbox-core/src/main/java/com/kbox/core/config/ConfigLoader.java), and defaults and validation live in [ProtectionConfig.java](../kbox-core/src/main/java/com/kbox/core/config/ProtectionConfig.java).
 
 ## Common defaults
 
@@ -32,7 +32,20 @@ To attempt all methods supported by the translator, add:
 vmpCoverage = full
 ```
 
-`full` means attempt all eligible methods. Methods with unsupported bytecode or failed injection remain unvirtualized and appear in the coverage report. Method-level mappings vary, while runtime execution still uses the shared `VmpInterpreter`; see the [VMP evaluation](reports/VMP-EVALUATION-NextGen20261115.md).
+`full` means attempt all eligible methods. Methods with unsupported bytecode or failed injection remain unvirtualized and appear in the coverage report. When `vmpHetero` is off, method-level mappings vary while runtime execution still uses the shared `VmpInterpreter`. When it is on, A–G frontends/representation layers select one of the V1/V2/V3 canonical backends per method; this is not seven independent complete handler engines. See [Java heterogeneous VMP](JAVA-VMP-HETERO.md).
+
+## Minimal heterogeneous VMP selection
+
+```properties
+enableVmp = true
+vmpHetero = true
+vmpArchitectures = auto
+vmpCamouflage = 1
+vmpStateCoupling = 1
+vmpDynamicMutation = true
+```
+
+`vmpArchitectures` (alias `vmpArch`) accepts `auto`, `all`, an explicit list such as `a,b,g`, or `off`/`false`. Setting it alone does not enable heterogeneous VMP; `enableVmp = true` and `vmpHetero = true` are required. The A–G/backend behavior, runtime structural checks, and current boundaries are documented in [JAVA-VMP-HETERO.md](JAVA-VMP-HETERO.md).
 
 ## Scope and keep rules
 

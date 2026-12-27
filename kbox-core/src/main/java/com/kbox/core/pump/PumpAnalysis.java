@@ -29,7 +29,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * NextGen20261220 pump-technology analysis and policy executor.
+ * NextGen20261227 pump-technology analysis and policy executor.
  *
  * <p>Each method in this class is a real bytecode/analysis operation, not a
  * string placeholder. The implementation is intentionally conservative around
@@ -260,7 +260,7 @@ public final class PumpAnalysis {
 
     private static Map<String, String> selectPolicy(ClassGraph g, ProtectionConfig cfg, Stats s) {
         Map<String, String> p = new LinkedHashMap<>();
-        p.put("version", "NextGen20261220");
+        p.put("version", "NextGen20261227");
         p.put("strictMode", String.valueOf(cfg.isPumpStrictMode()));
         p.put("classes", String.valueOf(g.getClasses().size()));
         p.put("methods", String.valueOf(s.methods));
@@ -383,7 +383,7 @@ public final class PumpAnalysis {
         try {
             Files.createDirectories(workDir);
             StringBuilder b = new StringBuilder();
-            b.append("KBox Obfuscator NextGen20261220 Pump Analysis Report\n");
+            b.append("KBox Obfuscator NextGen20261227 Pump Analysis Report\n");
             b.append("=====================================================\n");
             b.append("classes=").append(r.classes).append(" methods=").append(r.methods)
                     .append(" executableInstructions=").append(r.executableInsns).append('\n');

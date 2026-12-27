@@ -1,6 +1,6 @@
 # kboXShield 独立 PE 保护产品（DLL / EXE）
 
-> 适用版本：3.0.4 ｜ 模块：`kbox-core`（`com.kbox.core.shield`） ｜ 更新：2026-10-23
+> 适用版本：3.0.6 ｜ 模块：`kbox-core`（`com.kbox.core.shield`） ｜ 更新：2026-12-26
 
 本文档定义 kboXShield 作为**独立产品**的边界、输入输出契约、错误码与导出接口保留规则。
 它不描述 Java/JAR 混淆流水线，也不把两者混称为同一项能力。
@@ -32,6 +32,36 @@ java -jar kboxObfuscator.jar --shield-matrix samples\ --shield-out shield-out\ \
 ```
 
 旧入口 `--shield <in.exe> <out.exe>` 仍然保留，等价于最小参数调用。
+
+---
+
+## 1.1 多架构虚拟机（NextGen 2026-12-26）
+
+kboXShield 现在支持逐构建、逐函数选择 A–G 七种 VM 架构前端：
+
+| 架构 | 模型 | 落地 |
+|---|---|---|
+| VM-A | Stack-based | A/栈原生后端 |
+| VM-B | Register-based | B/寄存器原生后端 |
+| VM-C | Dataflow-based | 基本块内依赖 DAG 拓扑调度 → A/B 后端 |
+| VM-D | Control-flow-based | 随机编码块号 + switch 派发器 → A/B 后端 |
+| VM-E | Token-based | 常量拆分 + 随机令牌前导 → A/B 后端 |
+| VM-F | Hybrid | 数据流 + 令牌 + 编码 CFG → A/B 后端 |
+| VM-G | Meta-interpreter | 寄存器内层镜像 + 该镜像专属 Meta 程序 |
+
+每个 VM 镜像获得独立 Meta seed/opcode 映射，并通过内层头 `reserved[3]` 的耦合令牌与该 Meta 程序绑定。架构、伪装角色、后端与 profile salt 写入 `flags` 高位，运行期引擎只读取低 8 位 family。
+
+物理边界与验证状态见 [KBOXSHEID-HETERO-VM.md](KBOXSHEID-HETERO-VM.md)：原生机器后端仍为 A/B，C–G 是构建期架构前端/表示层；运行期跨模型状态迁移未实现。
+
+新增配置/参数：
+
+- `--shield-vm-arch auto|all|a,b,...`（默认 `auto`）
+- `--shield-vm-camouflage 0..2`（默认 `1`）
+- `--shield-vm-state-coupling 0..2`（默认 `1`）
+- `--shield-no-vm-mutation`
+- `--shield-runtime-integrity` / `--shield-no-runtime-integrity`（默认开启）
+- `--shield-no-reverse-assessment`
+- `--shield-vm-compat auto|best-effort|strict`
 
 ---
 
@@ -99,7 +129,7 @@ java -jar kboxObfuscator.jar --shield-matrix samples\ --shield-out shield-out\ \
 | chained unwind（`UNW_FLAG_CHAININFO`） | 🟡 未平移链式 `RUNTIME_FUNCTION`，未实测 |
 | 延迟导入 | 🟡 未实测 |
 | 序号导出（无名） | 🟡 部分：条目数量保留，未做名字级验证 |
-| 反病毒共存 | 默认 `defFlags` 已改为 `0`（AV 安全）；需要主动防御时显式 `--shield-def-flags 0x3FFFF` |
+| 反病毒共存 | 显式 `defFlags` 默认 `0`；`runtimeIntegrity=true` 会自动附加 `0x2000` 完整性位。需要全防御时显式 `--shield-def-flags 0x3FFFF` |
 
 > **3.0.5 实测结论**（`docs/reports/shield-matrix.md` + 宿主运行时验证）：
 > x86 与 x64 的普通导出 DLL、TLS 回调 DLL、C++ 异常展开 DLL 全部 PASS

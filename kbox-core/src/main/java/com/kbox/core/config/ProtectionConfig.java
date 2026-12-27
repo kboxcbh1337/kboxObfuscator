@@ -72,6 +72,16 @@ public final class ProtectionConfig {
     private int vmpInterleave = 0;
     /** NextGen1219: VMP instruction-set architecture (1 = legacy, 2 = fixed-record KBX2). */
     private int vmpIsa = 1;
+    /** Enable Java-side heterogeneous VMP frontends A..G (per-method backend mix). */
+    private boolean vmpHetero = false;
+    /** Hetero architecture selection: auto/all/a,b,... (stack,register,dataflow,controlflow,token,hybrid,meta). */
+    private String vmpArchitectures = "auto";
+    /** Hetero camouflage level 0..2. */
+    private int vmpCamouflage = 1;
+    /** Hetero cross-layer state coupling level 0..2. */
+    private int vmpStateCoupling = 1;
+    /** Runtime representation/architecture mutation between equivalent encodings. */
+    private boolean vmpDynamicMutation = true;
     /** NextGen1219: JNIC native interpreter ISA (3 = legacy, 4 = next-gen). */
     private int jnicIsa = 3;
     /** BrainfuckShield（二次虚拟化，仅对 VMP 方法生效）: 把每个 VMP 方法的 ChaCha20
@@ -863,6 +873,20 @@ public final class ProtectionConfig {
         if (v != 1 && v != 2 && v != 3) throw new KBoxException("vmpIsa must be 1, 2 or 3, got " + v);
         vmpIsa = v;
     }
+    public boolean isVmpHetero() { return vmpHetero; }
+    public void setVmpHetero(boolean v) { vmpHetero = v; }
+    public String getVmpArchitectures() { return vmpArchitectures; }
+    public void setVmpArchitectures(String v) {
+        String s = v == null || v.trim().isEmpty() ? "auto" : v.trim();
+        com.kbox.core.vmp.HeteroVmp.validateSpec(s);
+        vmpArchitectures = s;
+    }
+    public int getVmpCamouflage() { return vmpCamouflage; }
+    public void setVmpCamouflage(int v) { vmpCamouflage = Math.max(0, Math.min(2, v)); }
+    public int getVmpStateCoupling() { return vmpStateCoupling; }
+    public void setVmpStateCoupling(int v) { vmpStateCoupling = Math.max(0, Math.min(2, v)); }
+    public boolean isVmpDynamicMutation() { return vmpDynamicMutation; }
+    public void setVmpDynamicMutation(boolean v) { vmpDynamicMutation = v; }
     public int getJnicIsa() { return jnicIsa; }
     public void setJnicIsa(int v) {
         if (v != 3 && v != 4) throw new KBoxException("jnicIsa must be 3 or 4, got " + v);
@@ -1373,6 +1397,11 @@ public final class ProtectionConfig {
         c.enableOtp = enableOtp;
         c.vmpInterleave = vmpInterleave;
         c.vmpIsa = vmpIsa;
+        c.vmpHetero = vmpHetero;
+        c.vmpArchitectures = vmpArchitectures;
+        c.vmpCamouflage = vmpCamouflage;
+        c.vmpStateCoupling = vmpStateCoupling;
+        c.vmpDynamicMutation = vmpDynamicMutation;
         c.jnicIsa = jnicIsa;
         c.brainfuckShield = brainfuckShield;
         c.brainfuckShieldLevel = brainfuckShieldLevel;
@@ -1512,7 +1541,7 @@ public final class ProtectionConfig {
     public String toString() {
         return "ProtectionConfig{rename=" + renameIdentifiers + ", strings=" + encryptStrings
                 + ", cf=" + obfuscateControlFlow + "(" + controlFlowStrength + ")"
-                + ", classEnc=" + encryptClasses + ", vmp=" + enableVmp + ", vmpInterleave=" + vmpInterleave + ", vmpIsa=" + vmpIsa + ", jnicIsa=" + jnicIsa + ", cfgGraph=" + cfgGraphDispatcher
+                + ", classEnc=" + encryptClasses + ", vmp=" + enableVmp + ", vmpInterleave=" + vmpInterleave + ", vmpIsa=" + vmpIsa + ", vmpHetero=" + vmpHetero + "(" + vmpArchitectures + "/" + vmpCamouflage + "/" + vmpStateCoupling + "/" + vmpDynamicMutation + ")" + ", jnicIsa=" + jnicIsa + ", cfgGraph=" + cfgGraphDispatcher
                 + ", pump=" + pumpEnabled + "/" + (isPumpAdvanced() ? "advanced" : "custom")
                 + ", bfvm=" + enableBfvm + "(" + bfvmMethods.size() + ")"
                 + ", bfShield=" + brainfuckShield + "(" + brainfuckShieldLevel + ")"
@@ -1636,6 +1665,11 @@ public final class ProtectionConfig {
         vmpFullCoverage = true;
         vmpProtectRuntime = true;
         enableVmpNative = true;
+        vmpHetero = true;
+        vmpArchitectures = "all";
+        vmpCamouflage = 2;
+        vmpStateCoupling = 2;
+        vmpDynamicMutation = true;
         // ---- JNIC ----
         enableJnic = true;
         jnicFullCoverage = true;

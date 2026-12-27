@@ -6,7 +6,7 @@
 
     <groupId>com.kbox</groupId>
     <artifactId>kbox-obfuscator</artifactId>
-    <version>NextGen20261220</version>
+    <version>NextGen20261227</version>
     <packaging>pom</packaging>
     <name>KBox Obfuscator NextGen</name>
     <description>JVM application protection and obfuscation toolkit</description>

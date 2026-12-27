@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * NextGen20261220: one build-wide report that aggregates every stage outcome.
+ * NextGen20261227: one build-wide report that aggregates every stage outcome.
  *
  * <p>Each stage records exactly one of RAN / SKIPPED / FAILED / ROLLED_BACK
  * plus a short detail string. {@link #renderText()} produces a deterministic
@@ -92,7 +92,7 @@ public final class ProtectionReport {
     /** Plain text, deterministic for diffing. */
     public synchronized String renderText() {
         StringBuilder sb = new StringBuilder();
-        sb.append("KBox Obfuscator NextGen20261220 protection report\n");
+        sb.append("KBox Obfuscator NextGen20261227 protection report\n");
         sb.append("==========================================\n");
         for (Stage s : stages.values()) {
             sb.append(String.format("%-34s %-11s %6d ms", s.name, s.status, s.elapsedMs));

@@ -34,8 +34,20 @@ final class IrFlatten {
     private IrFlatten() {
     }
 
-    /** 平坦化函数 IR。返回 false 表示不适用（保持原 IR 不变）。 */
+    /** 平坦化函数 IR（顺序块号）。返回 false 表示不适用（保持原 IR 不变）。 */
     static boolean flatten(Ir.IrFunc fn) {
+        return flattenInternal(fn, 0L, false);
+    }
+
+    /**
+     * 控制流架构 D 使用的编码块号派发器：块号按种子随机重排，
+     * 外部观察到的状态编码不再是从 0 开始的连续小整数。
+     */
+    static boolean flattenEncoded(Ir.IrFunc fn, long seed) {
+        return flattenInternal(fn, seed, true);
+    }
+
+    private static boolean flattenInternal(Ir.IrFunc fn, long seed, boolean encoded) {
         final List<Ir.IrInsn> insns = fn.insns;
         final int n = insns.size();
         if (n < 3) {
@@ -72,8 +84,24 @@ final class IrFlatten {
         // ---- 2) 校验所有跳转目标恰为块起点 ----
         int[] idOf = new int[n];
         Arrays.fill(idOf, -1);
-        for (int b = 0; b < blocks.size(); ++b) {
-            idOf[blocks.get(b)[0]] = b;
+        if (encoded) {
+            int[] perm = new int[blocks.size()];
+            for (int b = 0; b < perm.length; ++b) perm[b] = b;
+            long st = SroxSemantics.mix(seed | 1L);
+            for (int i = perm.length - 1; i > 0; --i) {
+                st = SroxSemantics.mix(st + 0x9E3779B97F4A7C15L);
+                int j = (int) ((st >>> 32) & 0x7FFFFFFFL) % (i + 1);
+                int t = perm[i];
+                perm[i] = perm[j];
+                perm[j] = t;
+            }
+            for (int b = 0; b < blocks.size(); ++b) {
+                idOf[blocks.get(b)[0]] = perm[b];
+            }
+        } else {
+            for (int b = 0; b < blocks.size(); ++b) {
+                idOf[blocks.get(b)[0]] = b;
+            }
         }
         for (Ir.IrInsn in : insns) {
             if (in.op == Ir.IR_JMP || in.op == Ir.IR_JCC) {
@@ -124,7 +152,7 @@ final class IrFlatten {
         int[] dispJcc = new int[blocks.size() - 1];
         for (int b = 0; b < blocks.size() - 1; ++b) {
             out.add(fld(tb, idSlot));
-            out.add(movi(ta, b));
+            out.add(movi(ta, idOf[blocks.get(b)[0]]));
             out.add(jcc(ta, tb, Ir.IRC_EQ, 0));       // target 回填
             dispJcc[b] = out.size() - 1;
         }

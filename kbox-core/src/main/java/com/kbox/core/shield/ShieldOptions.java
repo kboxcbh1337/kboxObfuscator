@@ -86,6 +86,34 @@ public final class ShieldOptions {
     /** 本次构建的 SROX 研究种子（由 ShieldPacker 写入；同一产物可复现）。 */
     public long sroxSeed = 0L;
 
+    /**
+     * 异构虚拟机架构选择：{@code auto}、{@code all}，或逗号分隔的
+     * {@code stack,register,dataflow,controlflow,token,hybrid,meta} / A..G。
+     * 默认 {@code auto} 每个构建随机启用 4..7 种架构。
+     */
+    public String vmArchitectures = "auto";
+
+    /** 动态伪装等级：0=关闭，1=轮换角色，2=外观与真实职责解耦。 */
+    public int vmCamouflage = 1;
+
+    /** 跨层状态耦合等级：0=关闭，1=逐镜像 Meta 绑定令牌，2=增强令牌/层级混入。 */
+    public int vmStateCoupling = 1;
+
+    /** 是否根据构建种子动态改变架构集合/层级/调度结构。 */
+    public boolean dynamicVm = true;
+
+    /**
+     * 是否自动开启运行期完整性校验（KBOX_DEF_INTEGRITY）。默认开启：
+     * 只增加 stub blob 代码/数据区的 CRC 校验，并配合既有 VM 自检；不等于 0x3FFFF 全防御包。
+     */
+    public boolean runtimeIntegrity = true;
+
+    /** 是否生成自动化逆向恢复难度评估（启发式，不承诺不可破解）。 */
+    public boolean reverseAssessment = true;
+
+    /** 兼容策略：auto / best-effort / strict。 */
+    public String vmCompatMode = "auto";
+
     public ShieldOptions() {
     }
 
@@ -152,6 +180,46 @@ public final class ShieldOptions {
     public ShieldOptions sroxReport(String v) {
         this.sroxReport = v == null ? "" : v;
         return this;
+    }
+
+    public ShieldOptions vmArchitectures(String v) {
+        this.vmArchitectures = v == null || v.trim().isEmpty() ? "auto" : v.trim();
+        return this;
+    }
+
+    public ShieldOptions vmCamouflage(int v) {
+        this.vmCamouflage = Math.max(0, Math.min(2, v));
+        return this;
+    }
+
+    public ShieldOptions vmStateCoupling(int v) {
+        this.vmStateCoupling = Math.max(0, Math.min(2, v));
+        return this;
+    }
+
+    public ShieldOptions dynamicVm(boolean v) {
+        this.dynamicVm = v;
+        return this;
+    }
+
+    public ShieldOptions runtimeIntegrity(boolean v) {
+        this.runtimeIntegrity = v;
+        return this;
+    }
+
+    public ShieldOptions reverseAssessment(boolean v) {
+        this.reverseAssessment = v;
+        return this;
+    }
+
+    public ShieldOptions vmCompatMode(String v) {
+        this.vmCompatMode = v == null || v.trim().isEmpty() ? "auto" : v.trim();
+        return this;
+    }
+
+    /** 实际写入 KboxConfig 的防御位（显式 defFlags + 自动完整性位）。 */
+    public int effectiveDefFlags() {
+        return defFlags | (runtimeIntegrity ? KboxFormat.KBOX_DEF_INTEGRITY : 0);
     }
 
     /** 架构偏好的可读名（日志/UI 用）。 */

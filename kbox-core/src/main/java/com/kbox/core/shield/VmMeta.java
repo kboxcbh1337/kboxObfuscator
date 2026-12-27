@@ -281,6 +281,9 @@ public final class VmMeta {
             }
             c.rev[op] = s;
         }
+        final int handlerCipherLen = M_HANTAB_ENTRIES * 4;
+        final byte[] handlerCipher = new byte[handlerCipherLen];
+        System.arraycopy(image, VmIsaM.M_OFF_HANDLER_TAB, handlerCipher, 0, handlerCipherLen);
         for (int i = 0; i < M_HANTAB_ENTRIES; ++i) {
             final int pos = VmIsaM.M_OFF_HANDLER_TAB + i * 4;
             int v = (image[pos] & 0xFF) ^ ksByte(c, pos);
@@ -288,18 +291,20 @@ public final class VmMeta {
             v |= ((image[pos + 2] & 0xFF) ^ ksByte(c, pos + 2)) << 16;
             v |= ((image[pos + 3] & 0xFF) ^ ksByte(c, pos + 3)) << 24;
             c.handlerTab[i] = v;
+            // 内层解释器 Meta 程序通过 m5 + idx*4 读取已解码的 handler 表；
+            // Java 扁平地址模型下将明文表临时放回镜像的 handler 区，返回前恢复密文。
+            Bin.w32(image, pos, v);
         }
-        // 供内层解释器程序经 m5 访问 handler 偏移表。
-        // Java 侧无指针：handler 表是 MetaCtx 内的 int[]，不在扁平地址空间内，
-        // 故 m5 置 0（C++ 置表地址；两侧内层 Meta 程序均未读取 m5）。
-        c.m[VmIsaM.M_HT_REG] = 0;
+        c.m[VmIsaM.M_HT_REG] = VmIsaM.M_OFF_HANDLER_TAB;
 
         for (;;) {
             if (++c.stepCount > M_MAX_STEPS) {
+                System.arraycopy(handlerCipher, 0, image, VmIsaM.M_OFF_HANDLER_TAB, handlerCipherLen);
                 return VmIsaM.M_ERR_TOO_DEEP;
             }
             if (Integer.compareUnsigned(c.ip, c.bcSize) > 0
                     || Integer.compareUnsigned(c.ip + VmIsaM.M_INSN_SIZE, c.bcSize) > 0) {
+                System.arraycopy(handlerCipher, 0, image, VmIsaM.M_OFF_HANDLER_TAB, handlerCipherLen);
                 return VmIsaM.M_ERR_FAULT;
             }
             final int base = c.bcOff + c.ip;
@@ -323,6 +328,7 @@ public final class VmMeta {
                 for (int i = 0; i < VmIsaM.M_INSN_SIZE; ++i) {
                     image[c.insnOff + i] = (byte) (image[c.insnOff + i] ^ c.ks8[i]);
                 }
+                System.arraycopy(handlerCipher, 0, image, VmIsaM.M_OFF_HANDLER_TAB, handlerCipherLen);
                 return VmIsaM.M_ERR_BAD_OPCODE;
             }
 
@@ -492,9 +498,11 @@ public final class VmMeta {
                 if (out != null && out.length > 0) {
                     out[0] = c.retval;
                 }
+                System.arraycopy(handlerCipher, 0, image, VmIsaM.M_OFF_HANDLER_TAB, handlerCipherLen);
                 return haltStatus;
             }
             if (hrc != VmIsaM.M_OK) {
+                System.arraycopy(handlerCipher, 0, image, VmIsaM.M_OFF_HANDLER_TAB, handlerCipherLen);
                 return hrc;
             }
             if (!jumped) {

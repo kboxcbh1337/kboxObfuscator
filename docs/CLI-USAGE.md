@@ -17,6 +17,7 @@ java -jar kbox-obfuscator-nextgen-NextGen20261220.jar -i app.jar -o out.jar `
 - `--set KEY=VALUE` and `--set=KEY=VALUE` are both accepted (repeatable; strict unknown-key rejection).
 - `--opt` is an alias for compatibility with older scripts.
 - Shortcuts: `--vmp/--no-vmp`, `--jnic/--no-jnic`, `--pump/--no-pump`, `--vmp-isa N`, `--jnic-isa N`, `--vmp-full`, `--jnic-full`, `--all-max`.
+- Java hetero VMP shortcuts: `--vmp-hetero` / `--no-vmp-hetero`, `--vmp-arch SPEC`, `--vmp-camouflage N`, `--vmp-state-coupling N`, `--vmp-mutation` / `--vmp-no-mutation` (also `--no-vmp-mutation`). `--vmp-arch` does not enable heterogeneous VMP by itself.
 - Any other accepted key (for example `pumpTechnology.verification.sce=true`, `encryptStrings=false`, `controlFlowStrength=3`, `autoKeepRules=true`) can be passed with `--set`.
 
 
@@ -50,7 +51,18 @@ Use `-keep` or the `keepPrefix` config key for reflection-loaded classes and fra
 
 ## Optional protection paths
 
-- `enableVmp = true` enables Java VMP. Add `vmpMethod` entries to select methods, or set `vmpCoverage = full` to attempt every translatable method. Unsupported methods remain on the original implementation and are reported; `full` does not guarantee complete coverage. The [VMP evaluation](reports/VMP-EVALUATION-NextGen20261115.md) documents the shared interpreter, bounded lifting test, and measured overhead.
+- `enableVmp = true` enables Java VMP. Add `vmpMethod` entries to select methods, or set `vmpCoverage = full` to attempt every translatable method. Unsupported methods remain on the original implementation and are reported; `full` does not guarantee complete coverage. The [VMP evaluation](reports/VMP-EVALUATION-NextGen20261115.md) documents the shared interpreter, bounded lifting test, and measured overhead. Add `--vmp-hetero` (or `vmpHetero = true`) to enable A–G frontends/representation layers over the V1/V2/V3 canonical backends; see [Java heterogeneous VMP](JAVA-VMP-HETERO.md) for the exact boundaries.
+
+### Heterogeneous Java VMP example
+
+```powershell
+java -jar kbox-obfuscator-nextgen-NextGen20261220.jar `
+  --input app.jar --output app-protected.jar `
+  --vmp --vmp-full --vmp-hetero --vmp-arch a,b,g `
+  --vmp-camouflage 2 --vmp-state-coupling 2 --vmp-mutation
+```
+
+Architecture values are `auto`, `all`, or an explicit A–G list/name list; camouflage and coupling are `0..2`. The build writes `work/vmp-hetero-report.txt` and reports `vmp.hetero.methods`. Dynamic mutation switches equivalent representation/schedule modes and is not runtime migration between backends.
 - `enableJnic = true` enables the optional Java-to-native path. A compatible C compiler and target-platform testing are required.
 - `--aeg` applies the AEG path after ordinary JAR protection. `--aeg-protect <input.jar>` selects the standalone AEG mode; `--aeg-out`, `--aeg-container`, and other `--aeg-*` flags configure its outputs.
 - `--shield <input.exe> <output.exe>` invokes the separate PE packer. It is independent of JAR protection and should be validated on the target Windows architecture.

@@ -207,6 +207,11 @@ public final class MetaInner {
     private static final class Gen {
 
         final Asm A = new Asm();
+        final int expectedCoupling;
+
+        Gen(int expectedCoupling) {
+            this.expectedCoupling = expectedCoupling;
+        }
 
         // ---- 全部标签先声明（供后续任意位置前向引用）----
         final int L_err_over = A.nlabel();
@@ -431,6 +436,13 @@ public final class MetaInner {
 
             ld32(T6, R_IMG, VmInnerState.IH_VERSION);
             movi(T7, IV_VERSION);
+            setcc(T8, T6, T7, VmIsaM.M_CC_NE);
+            jnz(T8, L_e_badmagic);
+
+            // Cross-layer state coupling: this per-VM Meta interpreter only
+            // accepts the inner image carrying its build-bound coupling token.
+            ld32(T6, R_IMG, VmInnerState.IH_COUPLING);
+            movi(T7, expectedCoupling);
             setcc(T8, T6, T7, VmIsaM.M_CC_NE);
             jnz(T8, L_e_badmagic);
 
@@ -1445,7 +1457,17 @@ public final class MetaInner {
 
     /** 生成"内层解释器"Meta 程序镜像（对应 C++ vm_build_inner_meta）。 */
     public static VmMeta.MetaBuildResult vmBuildInnerMeta(int seed) {
-        return new Gen().build(seed);
+        return new Gen(0).build(seed);
+    }
+
+    /**
+     * 生成与单个内层镜像绑定的 Meta 程序镜像。
+     *
+     * @param expectedCoupling 内层镜像头 reserved[3] 必须携带的耦合令牌；
+     *                         不匹配时 Meta 层直接返回 BAD_MAGIC。
+     */
+    public static VmMeta.MetaBuildResult vmBuildInnerMeta(int seed, int expectedCoupling) {
+        return new Gen(expectedCoupling).build(seed);
     }
 
     // ---------------- 嵌套执行（测试 / 预演） ----------------

@@ -245,10 +245,10 @@ public final class ShieldVerify {
                     r.add("ok", "运行期防御：def_flags=0x" + Integer.toHexString(dflags)
                             + " def_policy=" + dpolicy
                             + (opts != null
-                            ? "（期望 0x" + Integer.toHexString(opts.defFlags)
+                            ? "（期望 0x" + Integer.toHexString(opts.effectiveDefFlags())
                             + " / " + opts.defPolicy + "）"
                             : ""));
-                    if (opts != null && dflags != opts.defFlags) {
+                    if (opts != null && dflags != opts.effectiveDefFlags()) {
                         r.add("warn", "def_flags 与本次选项不一致");
                     }
                     if (dflags == 0) {

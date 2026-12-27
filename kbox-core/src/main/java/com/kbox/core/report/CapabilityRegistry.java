@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * NextGen20261220: single source of truth for capability claims. The registry is
+ * NextGen20261227: single source of truth for capability claims. The registry is
  * static data — it does not infer status from the presence of code, because a
  * class existing is not evidence that its behavior was validated.
  *
@@ -82,7 +82,7 @@ public final class CapabilityRegistry {
                 "CfgGraphDispatcherTest", "rejects handlers/switches/monitors/ctors");
         add("cfg.threading", "CFG branch threading", CapabilityStatus.UNIT_TESTED,
                 "CfgObfuscatorTest", "conservative eligibility gates");
-        add("pump.framework", "NextGen20261220 pump enhancement layer", CapabilityStatus.UNIT_TESTED,
+        add("pump.framework", "NextGen20261227 pump enhancement layer", CapabilityStatus.UNIT_TESTED,
                 "PumpConfigTest + PumpTechnologyIntegrationTest", "default-off; per-tech applicability and verification required");
         add("pump.analysis", "Pump graph and compatibility analysis", CapabilityStatus.UNIT_TESTED,
                 "PumpTechnologyIntegrationTest", "bounded structural/reflection/JNI facts; no dynamic proof");
@@ -119,7 +119,7 @@ public final class CapabilityRegistry {
     /** Human-readable table for reports and the GUI. */
     public static String renderText() {
         StringBuilder sb = new StringBuilder();
-        sb.append("KBox Obfuscator NextGen20261220 capability status\n");
+        sb.append("KBox Obfuscator NextGen20261227 capability status\n");
         sb.append("===================================\n");
         for (Capability c : BY_ID.values()) {
             sb.append(String.format("%-22s %-18s %s\n", c.id, c.status, c.name));

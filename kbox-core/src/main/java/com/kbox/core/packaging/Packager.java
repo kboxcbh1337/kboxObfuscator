@@ -2545,29 +2545,49 @@ public final class Packager {
             }
         }
         if (cfg.isEnableVmp()) {
-            count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter", injected, graph);
-            count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter$1", injected, graph);
-            count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter$Handler", injected, graph);
-            count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter$Ctx", injected, graph);
-            count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter$VmpMethod", injected, graph);
-            // BrainfuckShield（二次虚拟化）: VmpMethod 构造期引用 BfInterpreter 把
-            // $vmp_<n> 字段里的磁带程序（KBFT）逐格回放解码回密文流。只要 VMP 开启
-            // 就必须随包，否则 VmpMethod.<init> 抛 CNFE。
-            count += injectOne(out, clsRoot, "com/kbox/runtime/BfInterpreter", injected, graph);
-            // BfRng: package-private nested PRNG used by BfInterpreter (vmpToCode / tape
-            // decode). Its own class file; must ship with BfInterpreter in plaintext mode
-            // or VMP tape decode throws CNFE.
-            count += injectOne(out, clsRoot, "com/kbox/runtime/BfInterpreter$BfRng", injected, graph);
-            // VmpInterpreter.execute() delegates to this optional native seam; it must
-            // ship whenever VmpInterpreter is injected or the first VMP call would
-            // NoClassDefFoundError even in the pure-Java fallback path.
-            count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterNative", injected, graph);
-            // VmpInterpreter encrypts/decrypts the instruction stream with the
-            // ChaCha20 keystream; its nested Keystream must ship too.
-            count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20", injected, graph);
-            count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20$Keystream", injected, graph);
+            if (cfg.isVmpHetero()) {
+                // KH2 independent product: seven standalone engines only. Legacy
+                // V1/V2/V3 interpreters are deliberately absent from this graph.
+                count += injectOne(out, clsRoot, "com/kbox/runtime/HeteroVmpRuntime", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/HeteroVmpRuntime$Prepared", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/HeteroVmpRuntime$HeteroMethod", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/HeteroVmpRuntime$EnvelopeParams", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/HeteroVmpRuntime$BackendBundle", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/HeteroVmpRuntime$EngineBundle", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/HeteroVmpRuntime$IndependentBundle", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmLinkRegistry", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmLinkBridge", injected, graph);
+                String[] engineNested = { "Fault", "Method", "Regs", "Handler", "Program",
+                        "ResolvedField", "MethodRef", "Compiled", "Alloc", "SemanticConstructor" };
+                String[] letters = { "A", "B", "C", "D", "E", "F", "G" };
+                for (String letter : letters) {
+                    String base = "com/kbox/runtime/VmEngine" + letter;
+                    count += injectOne(out, clsRoot, base, injected, graph);
+                    for (String suffix : engineNested) {
+                        count += injectOne(out, clsRoot, base + "$" + letter + suffix, injected, graph);
+                    }
+                }
+                count += injectOne(out, clsRoot, "com/kbox/runtime/JnicIndy", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20$Keystream", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/KbnlCodec$Opened", injected, graph);
+            } else {
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter$1", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter$Handler", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter$Ctx", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreter$VmpMethod", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/BfInterpreter", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/BfInterpreter$BfRng", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterNative", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20", injected, graph);
+                count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20$Keystream", injected, graph);
+            }
         }
-            if (cfg.getVmpIsa() >= 2) {
+            if (!cfg.isVmpHetero() && cfg.getVmpIsa() >= 2) {
                 // NextGen1219 VMP 2.0: independent KBX2 authenticated interpreter.
                 count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV2$1", injected, graph);
@@ -2581,7 +2601,7 @@ public final class Packager {
                 count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20Poly1305$PolyState", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/ChaCha20$Keystream", injected, graph);
             }
-            if (cfg.getVmpIsa() >= 3) {
+            if (!cfg.isVmpHetero() && cfg.getVmpIsa() >= 3) {
                 // V3 independent register-machine runtime + AEAD dependencies.
                 count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3", injected, graph);
                 count += injectOne(out, clsRoot, "com/kbox/runtime/VmpInterpreterV3$Fault", injected, graph);
@@ -2736,20 +2756,42 @@ public final class Packager {
             // the native VM原生化 route (VmpInterpreter.execute -> tryExecute ->
             // VmpInterpreterNative) must survive into the blob or BF jars silently
             // fall back to the byte-identical Java interpreter.
-            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter", true);
-            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter$1", true);
-            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter$Handler", true);
-            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter$Ctx", true);
-            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter$VmpMethod", true);
-            // BrainfuckShield（二次虚拟化）: VmpMethod 构造期引用 BfInterpreter；BF 变体下
-            // 它也进 blob，随构建期 BfDialect 两侧镜像保持 build/runtime 一致。
-            count += collectOne(classes, graph, "com/kbox/runtime/BfInterpreter", true);
-            // BfRng: package-private nested PRNG used by BfInterpreter; its own class file.
-            count += collectOne(classes, graph, "com/kbox/runtime/BfInterpreter$BfRng", true);
-            // Native seam referenced by VmpInterpreter.execute(); must ride along.
-            count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterNative", true);
+            if (cfg.isVmpHetero()) {
+                count += collectOne(classes, graph, "com/kbox/runtime/HeteroVmpRuntime", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/HeteroVmpRuntime$Prepared", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/HeteroVmpRuntime$HeteroMethod", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/HeteroVmpRuntime$EnvelopeParams", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/HeteroVmpRuntime$BackendBundle", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/HeteroVmpRuntime$EngineBundle", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/HeteroVmpRuntime$IndependentBundle", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/VmLinkRegistry", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/VmLinkBridge", true);
+                String[] engineNested = { "Fault", "Method", "Regs", "Handler", "Program",
+                        "ResolvedField", "MethodRef", "Compiled", "Alloc", "SemanticConstructor" };
+                String[] letters = { "A", "B", "C", "D", "E", "F", "G" };
+                for (String letter : letters) {
+                    String base = "com/kbox/runtime/VmEngine" + letter;
+                    count += collectOne(classes, graph, base, true);
+                    for (String suffix : engineNested) {
+                        count += collectOne(classes, graph, base + "$" + letter + suffix, true);
+                    }
+                }
+                count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20$Keystream", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305$PolyState", true);
+            } else {
+                count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter$1", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter$Handler", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter$Ctx", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreter$VmpMethod", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/BfInterpreter", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/BfInterpreter$BfRng", true);
+                count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterNative", true);
+            }
         }
-        if (cfg.getVmpIsa() >= 2) {
+        if (!cfg.isVmpHetero() && cfg.getVmpIsa() >= 2) {
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2", true);
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$1", true);
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV2$Cell", true);
@@ -2762,7 +2804,7 @@ public final class Packager {
             count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20Poly1305$PolyState", true);
             count += collectOne(classes, graph, "com/kbox/runtime/ChaCha20$Keystream", true);
         }
-        if (cfg.getVmpIsa() >= 3) {
+        if (!cfg.isVmpHetero() && cfg.getVmpIsa() >= 3) {
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3", true);
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$Fault", true);
             count += collectOne(classes, graph, "com/kbox/runtime/VmpInterpreterV3$V3Method", true);
